@@ -1,0 +1,7 @@
+# Hệ thống questlab trên môi trường local (cluster k3d "local").
+# File này vừa chứa cấu hình riêng của local, vừa là "vé" để ApplicationSet deploy questlab lên local.
+
+questlab-service:
+  # -> http://questlab.localhost:8080
+  ingress:
+    host: questlab.localhost

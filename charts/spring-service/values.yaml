@@ -9,7 +9,9 @@ fullnameOverride: ""
 replicaCount: 1
 
 image:
-  # Bắt buộc khai báo trong values của service
+  # Bắt buộc khai báo trong values của service. Chỉ ghi tên ngắn (vd. gateway-server):
+  # registry do ApplicationSet thêm vào qua global.imageRegistry theo môi trường
+  # (local: k3d-registry.localhost:5001/gateway-server, AWS: ECR).
   repository: ""
   # Để trống thì dùng appVersion trong Chart.yaml
   tag: ""

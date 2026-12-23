@@ -1,0 +1,11 @@
+# Hệ thống hr-backend trên môi trường local (cluster k3d "local").
+# File này vừa chứa cấu hình riêng của local, vừa là "vé" để ApplicationSet deploy hr-backend lên local.
+
+hr-be:
+  env:
+    - name: ASPNETCORE_ENVIRONMENT
+      value: Development   # giống docker-compose.yml của hr-backend
+
+  # -> http://hr.localhost:8080
+  ingress:
+    host: hr.localhost

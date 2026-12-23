@@ -1,5 +1,6 @@
 # Hệ thống hr-backend: Application hr-backend, namespace hr-backend.
 # Mỗi mục trùng alias trong Chart.yaml, chỉ ghi những gì khác mặc định của charts/spring-service/values.yaml.
+# File này chỉ chứa cấu hình giống nhau ở mọi môi trường; cấu hình riêng ở values-<môi trường>.yaml.
 
 # Source: Git3T/hr-backend (CRM.Web.Host, .NET 8). Cấu hình (DB...) đóng gói trong appsettings*.json của image.
 hr-be:
@@ -13,12 +14,10 @@ hr-be:
   # ASP.NET Core 8 lắng nghe 8080 (EXPOSE 8080 trong Dockerfile)
   containerPort: 8080
 
-  # Thay hẳn env mặc định của chart: JAVA_TOOL_OPTIONS chỉ dành cho app Java
-  env:
-    - name: ASPNETCORE_ENVIRONMENT
-      value: Development   # giống docker-compose.yml của hr-backend
+  # Bỏ env mặc định của chart (JAVA_TOOL_OPTIONS chỉ dành cho app Java).
+  # ASPNETCORE_ENVIRONMENT khác nhau theo môi trường nên đặt trong values-<môi trường>.yaml
+  env: []
 
-  # Entry point của hệ thống hr-backend -> http://hr.localhost:8080
+  # Entry point của hệ thống hr-backend (host: xem values-<môi trường>.yaml)
   ingress:
     enabled: true
-    host: hr.localhost

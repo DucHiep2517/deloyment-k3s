@@ -1,0 +1,18 @@
+# Hệ thống v3m trên môi trường local (cluster k3d "local").
+# File này vừa chứa cấu hình riêng của local, vừa là "vé" để ApplicationSet deploy v3m lên local:
+# xoá file này thì v3m bị gỡ khỏi local.
+
+gateway-server:
+  #   https://gateway.localhost (cổng 443, hoặc 8443)   và   http://gateway.localhost:8080
+  ingress:
+    host: gateway.localhost
+
+    # Secret gateway-tls (namespace v3m) do Terraform tạo, cert ký bằng CA local (infra/local-ca).
+    # NGINX giải mã TLS rồi gọi vào gateway bằng HTTP như cũ, app không cần sửa gì.
+    tls:
+      secretName: gateway-tls
+
+    annotations:
+      # Giữ HTTP 8080 song song HTTPS (không tự chuyển sang https://).
+      # Đổi thành "true" nếu muốn ép mọi request HTTP sang https://gateway.localhost (cổng 443).
+      nginx.org/ssl-redirect: "false"

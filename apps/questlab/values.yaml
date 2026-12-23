@@ -1,5 +1,6 @@
 # Hệ thống questlab: Application questlab, namespace questlab.
 # Mỗi mục trùng alias trong Chart.yaml, chỉ ghi những gì khác mặc định của charts/spring-service/values.yaml.
+# File này chỉ chứa cấu hình giống nhau ở mọi môi trường; cấu hình riêng ở values-<môi trường>.yaml.
 
 # Source: Git3T/BE/questlab-service (Spring Boot, Java 17).
 # Lưu ý: repo không có application.yml (bị .gitignore) và cluster không có config-server
@@ -16,7 +17,6 @@ questlab-service:
   # Không có server.port -> Spring Boot mặc định 8080
   containerPort: 8080
 
-  # Entry point của hệ thống questlab -> http://questlab.localhost:8080
+  # Entry point của hệ thống questlab (host: xem values-<môi trường>.yaml)
   ingress:
     enabled: true
-    host: questlab.localhost

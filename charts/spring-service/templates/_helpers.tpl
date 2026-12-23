@@ -30,3 +30,18 @@ Host của Ingress: ingress.host nếu có, không thì <tên service>.localhost
 {{- define "spring-service.host" -}}
 {{- .Values.ingress.host | default (printf "%s.localhost" (include "spring-service.fullname" .)) }}
 {{- end }}
+
+{{/*
+Image đầy đủ: [<global.imageRegistry>/]<image.repository>:<image.tag hoặc appVersion>.
+global.imageRegistry do ApplicationSet truyền vào theo môi trường (local: registry k3d, AWS: ECR).
+Không có global.imageRegistry thì giữ như cũ: <repository>:<tag>.
+*/}}
+{{- define "spring-service.image" -}}
+{{- $repository := required "image.repository là bắt buộc trong mục của service trong apps/<hệ thống>/values.yaml" .Values.image.repository -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
+{{- with (.Values.global).imageRegistry -}}
+{{ . }}/{{ $repository }}:{{ $tag }}
+{{- else -}}
+{{ $repository }}:{{ $tag }}
+{{- end -}}
+{{- end }}
