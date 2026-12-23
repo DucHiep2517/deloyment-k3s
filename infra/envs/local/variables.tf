@@ -6,7 +6,7 @@ variable "repo_url" {
 
 # Makefile đọc giá trị mặc định này để cảnh báo commit chưa push: giữ dạng default = "<nhánh>"
 variable "repo_revision" {
-  description = "Nhánh Argo CD đọc. Đổi về main sau khi merge nhánh terraform-local"
+  description = "Nhánh Argo CD đọc"
   type        = string
-  default     = "terraform-local"
+  default     = "main"
 }
