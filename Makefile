@@ -20,10 +20,19 @@ REGISTRY_CONTAINER := k3d-$(REGISTRY_NAME)
 REGISTRY_HOST_PORT := 5001
 REGISTRY_VOLUME := k3d-registry-data
 
-.PHONY: help preflight registry cluster down push-image
+.PHONY: help up preflight registry ca cluster platform down push-image test
+
+TF_LOCAL := infra/envs/local
+TF_CA := infra/local-ca
+
+# Nhánh Argo CD đọc = default của biến repo_revision trong infra/envs/local/variables.tf
+REPO_REVISION = $(shell awk '/variable "repo_revision"/{f=1} f && /default/{gsub(/"/,"",$$3); print $$3; exit}' $(TF_LOCAL)/variables.tf)
 
 help:
 	@sed -n '1,6p' Makefile
+
+# Dựng (hoặc bật lại) toàn bộ. Chạy lại an toàn: Terraform chỉ áp dụng phần thay đổi.
+up: ca cluster platform
 
 # Dừng sớm, trước khi tạo gì, nếu ENV không hỗ trợ hoặc cổng của cluster đang bị chiếm
 # (thường do dev-cluster đang chạy). Bỏ qua kiểm tra cổng khi chính cluster "local" đang chạy.
@@ -50,6 +59,11 @@ registry:
 	  docker start $(REGISTRY_CONTAINER) >/dev/null; \
 	fi
 
+# CA local: lần đầu tạo, các lần sau không đổi gì
+ca:
+	terraform -chdir=$(TF_CA) init -input=false >/dev/null
+	terraform -chdir=$(TF_CA) apply -auto-approve -input=false
+
 # Chưa có cluster thì tạo từ k3d/cluster.yaml; có mà đang dừng thì bật lại.
 # Khi bật lại, agent có thể bị đổi IP và tự restart vài lần, kéo theo loadbalancer restart:
 # k3d cluster start báo lỗi dù vài giây sau cluster tự ổn. Vì vậy không dừng ở lỗi đó,
@@ -65,6 +79,24 @@ cluster: preflight registry
 	  kubectl --context $(CONTEXT) get nodes >/dev/null 2>&1 && break; sleep 3; \
 	done
 	kubectl --context $(CONTEXT) wait --for=condition=Ready nodes --all --timeout=180s
+
+# Argo CD đọc GitHub, không đọc máy: commit chưa push (hoặc thay đổi chưa commit) sẽ không lên cluster.
+platform:
+	@rev="$(REPO_REVISION)"; head=$$(git rev-parse HEAD); \
+	remote=$$(git ls-remote origin "refs/heads/$$rev" 2>/dev/null | cut -f1); \
+	if [ "$$remote" != "$$head" ]; then \
+	  echo "Cảnh báo: commit hiện tại ($$(git rev-parse --short HEAD)) chưa có trên origin/$$rev." >&2; \
+	  echo "  Argo CD đọc GitHub nên cluster sẽ chạy bản đang có trên origin/$$rev. Push rồi chạy lại nếu cần." >&2; \
+	fi; \
+	if [ -n "$$(git status --porcelain -- apps platform charts)" ]; then \
+	  echo "Cảnh báo: apps/, platform/ hoặc charts/ có thay đổi chưa commit, Argo CD sẽ không thấy." >&2; \
+	fi
+	terraform -chdir=$(TF_LOCAL) init -input=false >/dev/null
+	terraform -chdir=$(TF_LOCAL) apply -auto-approve -input=false
+	@echo
+	@echo "Argo CD: $$(terraform -chdir=$(TF_LOCAL) output -raw argocd_url)  (user admin)"
+	@echo "Mật khẩu: kubectl --context $(CONTEXT) -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo"
+	@echo "Cert CA: $$(terraform -chdir=$(TF_LOCAL) output -raw ca_cert_file)"
 
 # State của infra/envs/local chỉ mô tả cluster vừa xoá nên xoá theo.
 # Không đụng registry, image và CA (infra/local-ca).
@@ -82,3 +114,13 @@ push-image: registry
 	fi
 	docker tag $(IMAGE) localhost:$(REGISTRY_HOST_PORT)/$(IMAGE)
 	docker push localhost:$(REGISTRY_HOST_PORT)/$(IMAGE)
+
+# Kiểm tra không cần cluster: format, terraform test (provider giả lập), render chart
+test:
+	terraform fmt -check -recursive infra
+	terraform -chdir=$(TF_CA) init -input=false >/dev/null
+	terraform -chdir=$(TF_CA) test
+	terraform -chdir=infra/modules/platform init -input=false -backend=false >/dev/null
+	terraform -chdir=infra/modules/platform test
+	bash tests/render-apps.sh
+	bash tests/render-platform.sh
