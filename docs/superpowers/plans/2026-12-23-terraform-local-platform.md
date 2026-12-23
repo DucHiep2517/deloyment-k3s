@@ -22,7 +22,8 @@
 - Annotation Secret cluster: `repo_url`, `repo_revision`, `image_registry`; label `environment`, `argocd.argoproj.io/secret-type: cluster`; tên Secret `in-cluster`; server `https://kubernetes.default.svc`.
 - Không commit: `.terraform/`, `*.tfstate`, `*.tfstate.*`, `.terraform.tfstate.lock.info`, `infra/local-ca/.local/`, `platform/*/charts/`, `platform/*/Chart.lock`. Có commit: `.terraform.lock.hcl`.
 - Tài liệu, comment trong YAML/HCL/Makefile viết tiếng Việt như phần còn lại của repo. Commit message: một câu tiếng Anh dạng mệnh lệnh (theo lịch sử repo), kết thúc bằng dòng `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Push lên GitHub chỉ khi người dùng xác nhận.
+- Người dùng đã cho phép push (23/12/2026): push nhánh `terraform-local` khi Argo CD cần đọc, và cuối cùng merge + push toàn bộ lên `main`.
+- `dev-cluster` bị đóng băng ở tag `dev-cluster-last` (= `6edea8d`) trước khi bất cứ thay đổi nào của nhánh lên `main` (Task 0).
 
 ## Review Focus
 
@@ -31,6 +32,34 @@
 3. `make down && make up` → CA giữ nguyên (cùng fingerprint), image vẫn còn trong registry (test: Task 6 Step 10).
 4. `make down` khi không có cluster → thoát 0, không lỗi (test: Task 1 Step 8).
 5. Commit local chưa push lên `origin/terraform-local` → Argo CD vẫn chạy bản cũ mà không báo gì; `make up` phải in cảnh báo (test: Task 6 Step 5).
+
+---
+
+### Task 0: Đóng băng `dev-cluster` ở tag `dev-cluster-last`
+
+**Files:** không đổi file nào trong repo (chỉ tag Git + tài nguyên trong `dev-cluster`).
+
+- [ ] **Step 1: Gắn tag và push**
+
+Run: `git tag dev-cluster-last 6edea8d && git push origin dev-cluster-last`
+
+- [ ] **Step 2: Bật `dev-cluster`**
+
+Run: `k3d cluster start dev-cluster && kubectl --context k3d-dev-cluster wait --for=condition=Ready nodes --all --timeout=180s`
+Agent crash-loop với `failed to find interface with specified node ip` → `docker stop` hai agent, rồi `docker start` lần lượt `k3d-dev-cluster-agent-0`, `k3d-dev-cluster-agent-1`.
+
+- [ ] **Step 3: Trỏ ApplicationSet vào tag**
+
+Run: `git show dev-cluster-last:argocd/apps-appset.yaml | sed -e 's/revision: main/revision: dev-cluster-last/' -e 's/targetRevision: main/targetRevision: dev-cluster-last/' | kubectl --context k3d-dev-cluster apply -f -`
+
+- [ ] **Step 4: Kiểm tra**
+
+Run: `kubectl --context k3d-dev-cluster -n argocd get applications -o custom-columns=NAME:.metadata.name,REV:.spec.source.targetRevision,SYNC:.status.sync.status,HEALTH:.status.health.status`
+Expected: `hr-backend`, `questlab`, `v3m` có `REV` = `dev-cluster-last`, Synced (health như trước khi đóng băng); `nginx-ingress` không đổi.
+
+- [ ] **Step 5: Tắt `dev-cluster`**
+
+Run: `k3d cluster stop dev-cluster`
 
 ---
 
@@ -536,7 +565,7 @@ Expected: `SAME_CA`; catalog vẫn 3 image; lặp lại Step 9 cho kết quả n
 - [ ] **Step 11: Spec mục 8.8 — `dev-cluster` không bị ảnh hưởng**
 
 Run: `make down && k3d cluster start dev-cluster && kubectl --context k3d-dev-cluster wait --for=condition=Ready nodes --all --timeout=180s && kubectl --context k3d-dev-cluster get applications -n argocd`
-Expected: 4 Application như trước (`hr-backend`, `nginx-ingress`, `questlab`, `v3m`). Agent crash-loop với `failed to find interface with specified node ip` → `docker stop` hai agent rồi `docker start` lần lượt `k3d-dev-cluster-agent-0`, `k3d-dev-cluster-agent-1`.
+Expected: 4 Application như trước (`hr-backend`, `nginx-ingress`, `questlab`, `v3m`), các app trong `apps/` vẫn ở `dev-cluster-last`. Agent crash-loop với `failed to find interface with specified node ip` → `docker stop` hai agent rồi `docker start` lần lượt `k3d-dev-cluster-agent-0`, `k3d-dev-cluster-agent-1`.
 Sau đó trả về trạng thái làm việc: `k3d cluster stop dev-cluster && make up`.
 
 ---
@@ -555,7 +584,7 @@ Sau đó trả về trạng thái làm việc: `k3d cluster stop dev-cluster && 
   - Mục 2–6 cũ thay bằng: chuẩn bị (thêm `terraform`), `make up`, Terraform làm gì (2 root, module, Secret cluster), ApplicationSet và quy tắc `values-<môi trường>.yaml`.
   - Mục HTTPS: CA local, tin CA một lần bằng `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain infra/local-ca/.local/ca.crt`, thêm host TLS = thêm phần tử `tls_ingresses` trong `infra/envs/local/main.tf`.
   - Giữ và cập nhật: "Bật lại cluster đã có" (`make up` hoặc `k3d cluster start local`), "Thêm service", "Thêm hệ thống" (thêm bước tạo `values-local.yaml`), "Ra phiên bản mới" (`make push-image`), "Lỗi thường gặp" (thêm: agent crash-loop sau khi start → start lần lượt từng agent; ApplicationSet không sinh Application → nhánh/commit chưa push hoặc thiếu `values-local.yaml`; `make up` báo cổng bị chiếm).
-  - Mục mới "Chuyển từ `dev-cluster`": các bước của spec 7.7, nhấn mạnh không bật `dev-cluster` sau khi merge.
+  - Mục mới "`dev-cluster` (đóng băng)": theo spec 7.7 — bật/tắt luân phiên với `local`, vì sao không nhận thay đổi mới, lệnh trỏ lại tag (Task 0 Step 3), image vẫn dùng `k3d image import`.
 
 - [ ] **Step 2: Cập nhật `docs/build-docker-image.md`** — `k3d image import ... -c dev-cluster` → `make push-image IMAGE=<tên>:<tag>`; tag trong `values.yaml` giữ tên ngắn (registry do Argo CD thêm vào).
 
@@ -564,7 +593,7 @@ Sau đó trả về trạng thái làm việc: `k3d cluster stop dev-cluster && 
 - [ ] **Step 4: Kiểm tra**
 
 Run: `grep -rn "dev-cluster\|k3d image import\|argocd/" docs/*.md README.md`
-Expected: chỉ còn trong mục "Chuyển từ `dev-cluster`" và ghi chú lịch sử.
+Expected: chỉ còn trong mục "`dev-cluster` (đóng băng)" và ghi chú lịch sử.
 
 - [ ] **Step 5: Commit**
 
@@ -572,3 +601,27 @@ Expected: chỉ còn trong mục "Chuyển từ `dev-cluster`" và ghi chú lị
 git add docs/k3d-argocd-setup.md docs/build-docker-image.md README.md
 git commit -m "Document the make up workflow for the local platform"
 ```
+
+---
+
+### Task 8: Merge vào `main` và push
+
+**Files:**
+- Modify: `infra/envs/local/variables.tf` (`repo_revision` mặc định `"main"`)
+
+- [ ] **Step 1: Đổi `repo_revision` về `main`, chạy `make test`, commit trên nhánh**
+
+```bash
+git commit -am "Point the local environment at main"
+```
+
+- [ ] **Step 2: Merge và push**
+
+Run: `git switch main && git merge --ff-only terraform-local && git push origin main`
+Expected: push thành công. `dev-cluster` không bị ảnh hưởng vì đã trỏ vào tag.
+
+- [ ] **Step 3: Áp dụng lên cluster `local`**
+
+Run: `make up && kubectl --context k3d-local -n argocd get applications -o custom-columns=NAME:.metadata.name,REV:.spec.source.targetRevision,SYNC:.status.sync.status`
+Expected: mọi Application có `REV` = `main`, Synced.
+

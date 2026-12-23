@@ -27,13 +27,13 @@ Hiện trạng: các bước dựng nền đều gõ tay theo `docs/k3d-argocd-s
 - Quản lý secret ứng dụng (mật khẩu DB…).
 - CI/CD build image.
 - Argo CD tự quản lý chính nó.
-- Sửa `dev-cluster` hoặc luồng trên `main` **trước khi merge** (xem 7.7).
+- Sửa `dev-cluster`, ngoài việc đóng băng nó (xem 7.7).
 
 ## 4. Không được xảy ra (anti-goal)
 
 - Terraform quản lý workload ứng dụng (Deployment/Service của `apps/`): hai bên giành nhau.
 - Private key, file state Terraform lọt lên Git.
-- Làm hỏng `dev-cluster` đang dùng trong lúc thử nghiệm.
+- Làm hỏng `dev-cluster` (đang dùng làm dự phòng).
 
 ## 5. Ràng buộc
 
@@ -162,12 +162,14 @@ Chạy lại `make up` trên cluster đã dựng phải an toàn (Terraform báo
 
 ### 7.7 Số phận của `dev-cluster`
 
-**Quyết định (Claude đề xuất, người dùng bảo làm tiếp):** khi merge nhánh vào `main`, **bỏ `dev-cluster`**, cluster `local` thay thế hẳn.
+**Quyết định (người dùng chọn, 23/12/2026):** **đóng băng `dev-cluster` làm dự phòng**, không xoá.
 
-- Lý do: hai cluster không chạy cùng lúc được (RAM, trùng cổng), giữ song song gần như không được gì; tách values sạch (`values.yaml` không mang giá trị riêng của local).
-- Hệ quả: sau khi merge, `dev-cluster` (đọc `main`, bật prune) sẽ mất Ingress của gateway và env của `hr-be`. Không được bật `dev-cluster` sau khi merge.
-- Trước khi merge: push mọi image đang dùng vào registry local; kiểm tra `make up` chạy đủ.
-- Sau khi merge: `k3d cluster delete dev-cluster` (người dùng xác nhận trước), đổi `repo_revision` về `main`.
+- Gắn tag Git `dev-cluster-last` vào commit `6edea8d` (trạng thái cuối của cách dựng cũ) và push tag.
+- Trỏ ApplicationSet `apps` của `dev-cluster` vào tag đó thay vì `main` (`kubectl apply` bản `argocd/apps-appset.yaml` của tag, đổi `revision`/`targetRevision` thành `dev-cluster-last`).
+- Kết quả: `dev-cluster` chạy được mãi như ở `6edea8d`, không nhận thay đổi của `main`, nên việc tách values và xoá `argocd/` trên `main` không làm hỏng nó. Đổi lại nó không được cập nhật nữa.
+- Chỉ chạy một trong hai cluster mỗi lúc (RAM, trùng cổng): `k3d cluster stop local` trước khi `k3d cluster start dev-cluster`, và ngược lại.
+- Image của `dev-cluster` vẫn nạp bằng `k3d image import`; cluster `local` dùng registry.
+- Sau khi merge vào `main`: đổi `repo_revision` của môi trường `local` về `main`.
 
 ### 7.8 Bảo mật
 
@@ -191,7 +193,7 @@ Chạy lại `make up` trên cluster đã dựng phải an toàn (Terraform báo
 - Viết lại `docs/k3d-argocd-setup.md` theo luồng mới: mục 2–6 thay bằng `make up` + giải thích Terraform làm gì; mục HTTPS thay bằng CA local; giữ mục "Bật lại cluster đã có", "Thêm service", "Thêm hệ thống", "Lỗi thường gặp" (cập nhật lệnh).
 - `docs/build-docker-image.md` mục 4: `k3d image import` → `make push-image`.
 - README: thêm cấu trúc mới.
-- Ghi chú chuyển đổi: các bước bỏ `dev-cluster` và chuyển sang `local` (7.7).
+- Mục "`dev-cluster` (đóng băng)": cách bật/tắt, vì sao không nhận thay đổi mới, lệnh trỏ lại tag (7.7).
 
 ## 10. Giai đoạn 2 (AWS) — khung, chưa làm
 
