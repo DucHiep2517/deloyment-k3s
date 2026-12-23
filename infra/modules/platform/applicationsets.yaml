@@ -1,0 +1,97 @@
+# ApplicationSet chung cho mọi môi trường. Giá trị theo môi trường lấy từ Secret cluster
+# (label environment, annotation repo_url / repo_revision / image_registry) do Terraform ghi (cluster.tf).
+# Một thư mục trong platform/ hoặc apps/ chỉ được deploy lên môi trường X khi có file values-X.yaml.
+# Chuỗi {{ ... }} là Go template của ApplicationSet, Argo CD điền khi sinh Application.
+applicationsets:
+  # Add-on của cluster: platform/<add-on>/ -> Application <add-on>, namespace <add-on>
+  platform:
+    namespace: argocd
+    goTemplate: true
+    goTemplateOptions: ["missingkey=error"]
+    generators:
+      - matrix:
+          generators:
+            - clusters:
+                selector:
+                  matchExpressions:
+                    - key: environment
+                      operator: Exists
+            - git:
+                repoURL: "{{ .metadata.annotations.repo_url }}"
+                revision: "{{ .metadata.annotations.repo_revision }}"
+                files:
+                  - path: "platform/*/values-{{ .metadata.labels.environment }}.yaml"
+    # Xoá ApplicationSet (hoặc một thư mục) không kéo theo xoá tài nguyên đang chạy
+    syncPolicy:
+      preserveResourcesOnDeletion: true
+    template:
+      metadata:
+        name: "{{ .path.basename }}"
+      spec:
+        project: default
+        source:
+          repoURL: "{{ .metadata.annotations.repo_url }}"
+          targetRevision: "{{ .metadata.annotations.repo_revision }}"
+          path: "{{ .path.path }}"
+          helm:
+            valueFiles:
+              - values.yaml
+              - "values-{{ .metadata.labels.environment }}.yaml"
+        destination:
+          server: "{{ .server }}"
+          namespace: "{{ .path.basename }}"
+        syncPolicy:
+          automated:
+            prune: true
+            selfHeal: true
+          syncOptions:
+            - CreateNamespace=true
+            # CRD của add-on (vd. nginx-ingress) rất lớn, apply phía client vượt giới hạn annotation
+            - ServerSideApply=true
+
+  # Hệ thống ứng dụng: apps/<hệ thống>/ -> Application <hệ thống>, namespace <hệ thống>
+  apps:
+    namespace: argocd
+    goTemplate: true
+    goTemplateOptions: ["missingkey=error"]
+    generators:
+      - matrix:
+          generators:
+            - clusters:
+                selector:
+                  matchExpressions:
+                    - key: environment
+                      operator: Exists
+            - git:
+                repoURL: "{{ .metadata.annotations.repo_url }}"
+                revision: "{{ .metadata.annotations.repo_revision }}"
+                files:
+                  - path: "apps/*/values-{{ .metadata.labels.environment }}.yaml"
+    syncPolicy:
+      preserveResourcesOnDeletion: true
+    template:
+      metadata:
+        name: "{{ .path.basename }}"
+      spec:
+        project: default
+        source:
+          repoURL: "{{ .metadata.annotations.repo_url }}"
+          targetRevision: "{{ .metadata.annotations.repo_revision }}"
+          path: "{{ .path.path }}"
+          helm:
+            valueFiles:
+              - values.yaml
+              - "values-{{ .metadata.labels.environment }}.yaml"
+            # Image = <registry của môi trường>/<image.repository>:<tag> (charts/spring-service)
+            valuesObject:
+              global:
+                imageRegistry: "{{ .metadata.annotations.image_registry }}"
+        destination:
+          server: "{{ .server }}"
+          namespace: "{{ .path.basename }}"
+        syncPolicy:
+          automated:
+            prune: true
+            selfHeal: true
+          syncOptions:
+            - CreateNamespace=true
