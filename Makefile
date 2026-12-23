@@ -22,6 +22,12 @@ REGISTRY_VOLUME := k3d-registry-data
 
 .PHONY: help up preflight registry ca cluster platform down push-image test
 
+# Các bước phải chạy đúng thứ tự, kể cả khi ai đó đặt MAKEFLAGS=-j
+.NOTPARALLEL:
+
+# State Terraform chứa private key của CA: tạo file mới với quyền 600, và siết lại quyền file cũ
+PRIVATE_STATE = find $(1) -maxdepth 1 -name 'terraform.tfstate*' -exec chmod 600 {} +
+
 TF_LOCAL := infra/envs/local
 TF_CA := infra/local-ca
 
@@ -32,7 +38,8 @@ help:
 	@sed -n '1,6p' Makefile
 
 # Dựng (hoặc bật lại) toàn bộ. Chạy lại an toàn: Terraform chỉ áp dụng phần thay đổi.
-up: ca cluster platform
+# preflight chạy đầu tiên: lỗi thì dừng trước khi tạo bất cứ thứ gì.
+up: preflight registry ca cluster platform
 
 # Dừng sớm, trước khi tạo gì, nếu ENV không hỗ trợ hoặc cổng của cluster đang bị chiếm
 # (thường do dev-cluster đang chạy). Bỏ qua kiểm tra cổng khi chính cluster "local" đang chạy.
@@ -40,6 +47,7 @@ preflight:
 	@if [ "$(ENV)" != "local" ]; then \
 	  echo "Lỗi: giai đoạn 1 chỉ hỗ trợ ENV=local (đang là ENV=$(ENV))." >&2; exit 1; \
 	fi
+	@docker info >/dev/null 2>&1 || { echo "Lỗi: không kết nối được Docker. Mở Docker Desktop (open -a Docker) rồi chạy lại." >&2; exit 1; }
 	@if [ -z "$$(docker ps -q --filter 'name=^k3d-$(CLUSTER)-serverlb$$')" ]; then \
 	  busy=""; \
 	  for p in $(PORTS); do \
@@ -52,17 +60,24 @@ preflight:
 	  fi; \
 	fi
 
+# Registry chỉ mở trên 127.0.0.1 (không cho máy khác trong mạng LAN push image).
+# Cluster kéo image qua mạng Docker nội bộ nên không bị ảnh hưởng.
 registry:
 	@if ! docker inspect $(REGISTRY_CONTAINER) >/dev/null 2>&1; then \
-	  k3d registry create $(REGISTRY_NAME) --port $(REGISTRY_HOST_PORT) --volume $(REGISTRY_VOLUME):/var/lib/registry; \
+	  k3d registry create $(REGISTRY_NAME) --port 127.0.0.1:$(REGISTRY_HOST_PORT) --volume $(REGISTRY_VOLUME):/var/lib/registry; \
 	elif [ "$$(docker inspect -f '{{.State.Running}}' $(REGISTRY_CONTAINER))" != "true" ]; then \
 	  docker start $(REGISTRY_CONTAINER) >/dev/null; \
+	fi
+	@if docker port $(REGISTRY_CONTAINER) | grep -qv '127.0.0.1:'; then \
+	  echo "Cảnh báo: registry đang mở ra ngoài localhost ($$(docker port $(REGISTRY_CONTAINER) | tr '\n' ' '))." >&2; \
+	  echo "  Tạo lại (image giữ trong volume $(REGISTRY_VOLUME)): make down && k3d registry delete $(REGISTRY_CONTAINER) && make up" >&2; \
 	fi
 
 # CA local: lần đầu tạo, các lần sau không đổi gì
 ca:
 	terraform -chdir=$(TF_CA) init -input=false >/dev/null
-	terraform -chdir=$(TF_CA) apply -auto-approve -input=false
+	umask 077 && terraform -chdir=$(TF_CA) apply -auto-approve -input=false
+	@$(call PRIVATE_STATE,$(TF_CA))
 
 # Chưa có cluster thì tạo từ k3d/cluster.yaml; có mà đang dừng thì bật lại.
 # Khi bật lại, agent có thể bị đổi IP và tự restart vài lần, kéo theo loadbalancer restart:
@@ -92,7 +107,8 @@ platform:
 	  echo "Cảnh báo: apps/, platform/ hoặc charts/ có thay đổi chưa commit, Argo CD sẽ không thấy." >&2; \
 	fi
 	terraform -chdir=$(TF_LOCAL) init -input=false >/dev/null
-	terraform -chdir=$(TF_LOCAL) apply -auto-approve -input=false
+	umask 077 && terraform -chdir=$(TF_LOCAL) apply -auto-approve -input=false
+	@$(call PRIVATE_STATE,$(TF_LOCAL))
 	@echo
 	@echo "Argo CD: $$(terraform -chdir=$(TF_LOCAL) output -raw argocd_url)  (user admin)"
 	@echo "Mật khẩu: kubectl --context $(CONTEXT) -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo"
@@ -100,7 +116,9 @@ platform:
 
 # State của infra/envs/local chỉ mô tả cluster vừa xoá nên xoá theo.
 # Không đụng registry, image và CA (infra/local-ca).
+# Không kết nối được Docker thì dừng: không biết cluster còn hay không, xoá state lúc này sẽ lệch với cluster.
 down:
+	@docker info >/dev/null 2>&1 || { echo "Lỗi: không kết nối được Docker, không xoá gì. Mở Docker Desktop rồi chạy lại." >&2; exit 1; }
 	@if k3d cluster get $(CLUSTER) >/dev/null 2>&1; then \
 	  k3d cluster delete $(CLUSTER); \
 	else \
@@ -124,3 +142,4 @@ test:
 	terraform -chdir=infra/modules/platform test
 	bash tests/render-apps.sh
 	bash tests/render-platform.sh
+	bash tests/make-safety.sh

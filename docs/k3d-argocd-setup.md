@@ -10,7 +10,7 @@ Tài liệu này có 2 luồng:
 | Thành phần | Giá trị |
 |---|---|
 | Cluster | k3d `local` (1 server + 2 agent), k3s `v1.35.5+k3s1`, kubectl context `k3d-local`. Cấu hình: `k3d/cluster.yaml` |
-| Registry image | k3d `k3d-registry.localhost`: từ máy push vào `localhost:5001`, trong cluster kéo về `k3d-registry.localhost:5001`. Sống qua `make down` |
+| Registry image | k3d `k3d-registry.localhost`: từ máy push vào `localhost:5001` (chỉ mở trên `127.0.0.1`), trong cluster kéo về `k3d-registry.localhost:5001`. Sống qua `make down` |
 | Terraform | `infra/local-ca` (CA local, state riêng) và `infra/envs/local` (gọi module `infra/modules/platform`) |
 | Argo CD | `v3.5.7` (chart `argo-cd` 10.11.7), namespace `argocd`, do Terraform cài |
 | Ingress controller | NGINX Ingress Controller (bản F5/NGINX), IngressClass `nginx`, do Argo CD cài từ `platform/nginx-ingress` |
@@ -83,8 +83,8 @@ make up
 
 | Bước | Target | Việc |
 |---|---|---|
-| 1 | `preflight` | Dừng ngay nếu cổng 8080/443/8443 đang bị chiếm (thường do `dev-cluster` đang chạy) |
-| 2 | `registry` | Tạo registry `k3d-registry.localhost` (cổng 5001), image lưu trong volume Docker `k3d-registry-data` |
+| 1 | `preflight` | Dừng ngay, trước khi tạo gì, nếu Docker chưa chạy hoặc cổng 8080/443/8443 đang bị chiếm (thường do `dev-cluster` đang chạy) |
+| 2 | `registry` | Tạo registry `k3d-registry.localhost` (cổng 5001, chỉ trên `127.0.0.1`), image lưu trong volume Docker `k3d-registry-data` |
 | 3 | `ca` | `terraform apply` trong `infra/local-ca`: lần đầu tạo CA local, các lần sau không đổi gì |
 | 4 | `cluster` | Chưa có cluster thì tạo từ `k3d/cluster.yaml`, có mà đang dừng thì bật lại; chờ 3 node `Ready` |
 | 5 | `platform` | `terraform apply` trong `infra/envs/local`: cài Argo CD, tạo Secret TLS, Secret cluster và ApplicationSet |
@@ -122,7 +122,7 @@ Sau khi tắt Docker Desktop đột ngột, ngay sau khi bật lại sẽ thấy
   - ApplicationSet `platform` và `apps` (chart `argocd-apps`, nội dung ở `infra/modules/platform/applicationsets.yaml`), đọc label/annotation của Secret cluster.
 - **`infra/envs/local`**: điền giá trị của môi trường local cho module (registry, host, danh sách host cần HTTPS).
 
-State của Terraform chứa private key của CA và cert: các file `*.tfstate` đã gitignore, **không đưa lên Git**.
+State của Terraform chứa private key của CA và cert: các file `*.tfstate` đã gitignore, **không đưa lên Git**, và `make up` đặt quyền `600` (chỉ chủ máy đọc được). Xem cảnh báo ở [mục 6](#6-https-tls).
 
 ### Kiểm tra không cần cluster
 
@@ -408,11 +408,24 @@ TLS kết thúc ở NGINX, app vẫn chạy HTTP như cũ nên không phải s�
 
 **Cert.** Terraform ký cert cho từng host bằng **CA local** (`infra/local-ca`) và tạo Secret trong namespace của hệ thống. Không còn tạo cert bằng `openssl` hay Secret bằng `kubectl`. Danh sách host nằm trong `tls_ingresses` của `infra/envs/local/main.tf`.
 
-**Cho máy tin CA (một lần cho mọi host, kể cả sau khi dựng lại cluster):**
+**Cho máy tin CA (một lần cho mọi host, kể cả sau khi dựng lại cluster).** Thêm vào keychain của riêng user đang đăng nhập (macOS hỏi mật khẩu):
 
 ```bash
-sudo security add-trusted-cert -d -r trustRoot \
-  -k /Library/Keychains/System.keychain infra/local-ca/.local/ca.crt
+security add-trusted-cert -r trustRoot \
+  -k ~/Library/Keychains/login.keychain-db infra/local-ca/.local/ca.crt
+```
+
+> **Cảnh báo bảo mật.** Máy đã tin CA này thì **ai có private key của CA đều tạo được cert mà máy tin cho bất kỳ tên miền nào** (ngân hàng, GitHub, cổng nội bộ của khách hàng…). Private key nằm trong `infra/local-ca/terraform.tfstate` và `infra/envs/local/terraform.tfstate`.
+>
+> - Không gửi, không copy hai file này sang máy khác, không đưa lên Git (đã gitignore) hay ổ chia sẻ. Nếu thư mục `~/Documents` đang đồng bộ iCloud hoặc được backup lên dịch vụ ngoài, cân nhắc để repo ở thư mục không đồng bộ.
+> - `make up` đặt quyền `600` cho các file state. Kiểm tra: `make test` (mục "quyền 600").
+> - Nghi lộ file state: gỡ tin CA (lệnh bên dưới), tạo CA mới (`terraform -chdir=infra/local-ca destroy` rồi `make up`) và báo security@3tit.vn.
+> - Không cần trình duyệt tin thì bỏ qua bước này, dùng `curl --cacert` như bên dưới.
+
+Gỡ tin CA:
+
+```bash
+security delete-certificate -c "deloyment-k3s local CA" ~/Library/Keychains/login.keychain-db
 ```
 
 Chưa tin CA thì trình duyệt báo "Not secure" (bấm bỏ qua để vào), còn `curl` cần `--cacert`:
@@ -472,6 +485,8 @@ kubectl -n argocd annotate applicationset platform \
 
 | Triệu chứng | Nguyên nhân | Cách xử lý |
 |---|---|---|
+| `make up` / `make down` báo `không kết nối được Docker` | Docker Desktop chưa chạy. `make down` cố ý không xoá gì trong trường hợp này | `open -a Docker`, chờ vài giây rồi chạy lại |
+| `make up` báo `Cảnh báo: registry đang mở ra ngoài localhost` | Registry tạo bằng bản Makefile cũ (mở trên `0.0.0.0`) | `make down && k3d registry delete k3d-registry.localhost && make up` (image giữ trong volume) |
 | `make up` báo `cổng ... đang bị chiếm` | `dev-cluster` (hoặc tiến trình khác) đang giữ cổng 8080/443/8443 | `k3d cluster stop dev-cluster`, hoặc `lsof -nP -iTCP:<cổng> -sTCP:LISTEN` rồi tắt tiến trình đó |
 | `make up` báo `Cảnh báo: commit hiện tại ... chưa có trên origin/...` | Commit chưa push, Argo CD đọc GitHub nên không thấy | `git push`, rồi chờ hoặc ép refresh (mục 7) |
 | `connection to the server 0.0.0.0:<port> was refused` | Docker Desktop hoặc cluster đang tắt | `open -a Docker`, rồi `make up` |
@@ -524,5 +539,8 @@ Xoá cluster `local` (Argo CD, các app) và state Terraform của `infra/envs/l
 
 ```bash
 k3d registry delete k3d-registry.localhost && docker volume rm k3d-registry-data
-terraform -chdir=infra/local-ca destroy    # sau đó phải tin lại CA mới trên máy
+terraform -chdir=infra/local-ca destroy
+security delete-certificate -c "deloyment-k3s local CA" ~/Library/Keychains/login.keychain-db   # nếu đã tin CA
 ```
+
+`make up` lần sau tạo CA mới; muốn trình duyệt tin thì phải thêm lại vào keychain.
