@@ -1,0 +1,35 @@
+# deloyment-k3s
+# Cluster k3d "local" (kubectl context k3d-local). Thay cho lệnh k3d cluster create gõ tay.
+# Tạo/bật bằng: make cluster (hoặc make up để dựng cả nền tảng). Xoá: make down.
+# Không chạy song song với dev-cluster: trùng cổng 8080/443/8443 và không đủ RAM.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: local
+
+# 1 node control-plane + 2 node worker, cùng bản k3s với dev-cluster
+servers: 1
+agents: 2
+image: rancher/k3s:v1.35.5-k3s1
+
+# Cổng máy -> loadbalancer của k3d -> NGINX Ingress Controller trong cluster
+ports:
+  - port: 8080:80     # http://<host>:8080
+    nodeFilters: [loadbalancer]
+  - port: 443:443     # https://<host>
+    nodeFilters: [loadbalancer]
+  - port: 8443:443    # https://<host>:8443 (cổng dự phòng)
+    nodeFilters: [loadbalancer]
+
+# Registry image local (tạo riêng bằng make registry, sống qua make down).
+# Trong cluster kéo image qua k3d-registry.localhost:5001/<image>:<tag>
+registries:
+  use:
+    - k3d-registry.localhost:5001
+
+options:
+  k3s:
+    extraArgs:
+      # Dùng NGINX Ingress Controller (platform/nginx-ingress), không cài Traefik
+      - arg: --disable=traefik
+        nodeFilters: [server:*]

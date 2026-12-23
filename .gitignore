@@ -6,3 +6,16 @@ apps/*/Chart.lock
 
 # Cert/key TLS local (private key, không đưa lên Git). Secret tạo bằng kubectl, xem docs/k3d-argocd-setup.md
 certs/
+
+# Umbrella chart platform/<add-on>/: helm dependency build tự sinh ra, Argo CD tự build lại
+platform/*/charts/
+platform/*/Chart.lock
+
+# Terraform: thư mục provider và state (state chứa private key của CA và cert). Commit .terraform.lock.hcl
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+
+# Cert CA local do infra/local-ca xuất ra
+infra/local-ca/.local/
