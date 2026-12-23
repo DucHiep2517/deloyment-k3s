@@ -4,7 +4,7 @@
 apps/*/charts/
 apps/*/Chart.lock
 
-# Cert/key TLS local (private key, không đưa lên Git). Secret tạo bằng kubectl, xem docs/k3d-argocd-setup.md
+# Cert/key TLS tự ký cũ của dev-cluster (private key, không đưa lên Git). Cluster local dùng CA ở infra/local-ca
 certs/
 
 # Umbrella chart platform/<add-on>/: helm dependency build tự sinh ra, Argo CD tự build lại

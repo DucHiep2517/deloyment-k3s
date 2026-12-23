@@ -1,6 +1,6 @@
 # Build Docker image local và đưa vào cluster k3d
 
-Hướng dẫn build image cho một service Spring Boot trên máy, rồi nạp vào cluster k3d `dev-cluster` để Argo CD deploy. Ví dụ dùng `customer-service` (image `app-customer-service`, chạy trong cluster là service `app-customer-service` của hệ thống `v3m`). Service .NET xem thêm mục [Service .NET (hr-backend)](#service-net-hr-backend).
+Hướng dẫn build image cho một service Spring Boot trên máy, rồi đưa vào registry local để cluster k3d `local` kéo về khi Argo CD deploy. Ví dụ dùng `customer-service` (image `app-customer-service`, chạy trong cluster là service `app-customer-service` của hệ thống `v3m`). Service .NET xem thêm mục [Service .NET (hr-backend)](#service-net-hr-backend).
 
 ## Tổng quan
 
@@ -12,15 +12,15 @@ target/app-customer-service-1.0.0.jar
   │  docker build
   ▼
 image trong Docker Desktop        (docker images thấy được)
-  │  k3d image import
+  │  make push-image
   ▼
-containerd của 3 node k3d          (pod chỉ dùng được image ở đây)
+registry local k3d                 (localhost:5001 từ máy, k3d-registry.localhost:5001 trong cluster)
   │  sửa image.tag + git push
   ▼
 Argo CD rollout pod mới
 ```
 
-Docker Desktop và cluster k3d giữ image **ở hai nơi khác nhau**. Build xong image mới chỉ nằm trong Docker Desktop. Node k3d có containerd riêng nên không thấy image đó, phải `k3d image import` thì pod mới dùng được.
+Docker Desktop và cluster k3d giữ image **ở hai nơi khác nhau**. Build xong image mới chỉ nằm trong Docker Desktop. Node k3d có containerd riêng nên không thấy image đó: phải push vào registry local, pod mới kéo về được. Registry sống qua `make down`, nên dựng lại cluster không phải push lại.
 
 ## 0. Chuẩn bị
 
@@ -108,18 +108,22 @@ curl http://localhost:9092/actuator/health
 
 `Ctrl+C` để dừng, `--rm` sẽ tự xoá container. App đọc cấu hình từ `application.yml` đóng gói trong jar (cổng `9092`), nên cũng cần kết nối được tới DB và các dịch vụ khác như khi chạy trong cluster.
 
-## 4. Nạp image vào cluster k3d
+## 4. Đưa image vào registry local
+
+Chạy trong thư mục repo `deloyment-k3s`:
 
 ```bash
-k3d image import app-customer-service:1.0.1 -c dev-cluster
+make push-image IMAGE=app-customer-service:1.0.1
 ```
 
-Lệnh này copy image vào containerd của cả 3 node (`server-0`, `agent-0`, `agent-1`). Kiểm tra:
+Lệnh này gắn tag `localhost:5001/app-customer-service:1.0.1` rồi push vào registry `k3d-registry.localhost` (tạo bởi `make up`). Trong cluster, Argo CD ghép registry vào tên image (`global.imageRegistry`), nên pod kéo `k3d-registry.localhost:5001/app-customer-service:1.0.1`. Kiểm tra:
 
 ```bash
-docker exec k3d-dev-cluster-agent-0 crictl images | grep app-customer-service
-docker exec k3d-dev-cluster-agent-1 crictl images | grep app-customer-service
+curl -s localhost:5001/v2/_catalog                          # danh sách image
+curl -s localhost:5001/v2/app-customer-service/tags/list    # các tag của một image
 ```
+
+`dev-cluster` (đóng băng, xem [k3d-argocd-setup.md](k3d-argocd-setup.md#9-dev-cluster-đóng-băng)) không dùng registry: với cluster đó vẫn nạp bằng `k3d image import app-customer-service:1.0.1 -c dev-cluster`.
 
 ## 5. Deploy bằng Argo CD
 
@@ -132,16 +136,18 @@ docker exec k3d-dev-cluster-agent-1 crictl images | grep app-customer-service
        tag: "1.0.1"
    ```
 
-2. Commit + push lên `main`.
+   `repository` chỉ ghi tên ngắn, không ghi registry.
+
+2. Commit + push lên nhánh Argo CD đọc (`main`).
 3. Theo dõi rollout:
 
    ```bash
-   kubectl -n argocd get application v3m              # Synced / Healthy
-   kubectl -n v3m rollout status deploy/app-customer-service
-   kubectl -n v3m get pods
+   kubectl --context k3d-local -n argocd get application v3m              # Synced / Healthy
+   kubectl --context k3d-local -n v3m rollout status deploy/app-customer-service
+   kubectl --context k3d-local -n v3m get pods
    ```
 
-Service khác làm tương tự, chỉ khác tên image và file `apps/<hệ thống>/values.yaml`. Thêm service hoặc hệ thống mới xem [k3d-argocd-setup.md](k3d-argocd-setup.md#thêm-service-vào-một-hệ-thống).
+Service khác làm tương tự, chỉ khác tên image và file `apps/<hệ thống>/values.yaml`. Thêm service hoặc hệ thống mới xem [k3d-argocd-setup.md](k3d-argocd-setup.md#51-thêm-service-vào-một-hệ-thống).
 
 ## Service .NET (hr-backend)
 
@@ -159,7 +165,7 @@ TAG=$(git rev-parse --short HEAD)
 
 sed 's#-r linux-x64#-r linux-arm64#' Dockerfile \
   | docker build -f - -t hr-be:$TAG . \
-  && k3d image import hr-be:$TAG -c dev-cluster
+  && make -C ~/Documents/deloyment/deloyment-k3s push-image IMAGE=hr-be:$TAG
 ```
 
 Rồi đặt `hr-be.image.tag` trong `apps/hr-backend/values.yaml` và push.
@@ -170,7 +176,7 @@ Rồi đặt `hr-be.image.tag` trong `apps/hr-backend/values.yaml` và push.
 
 ## Quy tắc đặt tag
 
-- **Mỗi lần build dùng một tag mới**, đừng build đè tag cũ. Chart đặt `imagePullPolicy: IfNotPresent`: node đã có `app-customer-service:1.0.0` thì sẽ không bao giờ lấy bản build lại cùng tag, kể cả khi đã `k3d image import`. Hơn nữa giá trị trong Git không đổi thì Argo CD cũng không rollout.
+- **Mỗi lần build dùng một tag mới**, đừng build đè tag cũ. Chart đặt `imagePullPolicy: IfNotPresent`: node đã có `app-customer-service:1.0.0` thì sẽ không bao giờ lấy bản build lại cùng tag, kể cả khi đã push lại vào registry. Hơn nữa giá trị trong Git không đổi thì Argo CD cũng không rollout.
 - Tag không bắt buộc trùng `<version>` trong pom. Gắn thêm mã commit giúp biết image được build từ code nào:
 
   ```bash
@@ -188,7 +194,7 @@ TAG=1.0.0-$(git rev-parse --short HEAD)
 mvn clean package -DskipTests \
   && sed 's#^FROM .*#FROM eclipse-temurin:11-jre#' Dockerfile \
      | docker build -f - -t app-customer-service:$TAG . \
-  && k3d image import app-customer-service:$TAG -c dev-cluster \
+  && make -C ~/Documents/deloyment/deloyment-k3s push-image IMAGE=app-customer-service:$TAG \
   && echo "Xong. Đặt app-customer-service.image.tag: \"$TAG\" trong apps/v3m/values.yaml rồi push."
 ```
 
@@ -204,9 +210,11 @@ docker image prune            # xoá image không còn tag (<none>)
 
 # Trong node k3d (chỉ xoá tag không còn pod nào dùng)
 for n in server-0 agent-0 agent-1; do
-  docker exec k3d-dev-cluster-$n crictl rmi docker.io/library/app-customer-service:<tag-cũ>
+  docker exec k3d-local-$n crictl rmi k3d-registry.localhost:5001/app-customer-service:<tag-cũ>
 done
 ```
+
+Registry giữ mọi tag đã push. Muốn dọn hẳn thì xoá registry và volume của nó ([k3d-argocd-setup.md mục 10](k3d-argocd-setup.md#10-xoá-cluster)), rồi `make up` và push lại các image đang dùng.
 
 ## Lỗi thường gặp
 
@@ -215,8 +223,9 @@ done
 | `failed to resolve source metadata for registry.3tit.vn/...`, hoặc timeout ở bước `FROM` | Không vào được registry công ty | Dùng [Cách A](#cách-a-thay-base-image-lúc-build-không-sửa-dockerfile-khuyên-dùng), hoặc bật VPN |
 | `"/target/app-customer-service-1.0.0.jar": not found` | Chưa chạy `mvn package`, hoặc `<version>` trong pom đã đổi | Chạy bước 1; sửa dòng `COPY` cho khớp tên jar |
 | Maven báo `Could not resolve ... com.ttt:core` (hoặc dependency `com.ttt` khác) | Thiếu trong `~/.m2`, không vào được Maven repo công ty | Vào mạng công ty / VPN rồi build lại |
-| `Cannot connect to the Docker daemon` | Docker Desktop đang tắt | `open -a Docker`, xem thêm [k3d-argocd-setup.md](k3d-argocd-setup.md#1-bật-lại-cluster-đã-có) |
-| Pod `ErrImagePull` / `ImagePullBackOff` | Chưa `k3d image import`, hoặc tag trong `values.yaml` sai | Chạy bước 4, đối chiếu tag |
+| `Cannot connect to the Docker daemon` | Docker Desktop đang tắt | `open -a Docker`, xem thêm [k3d-argocd-setup.md](k3d-argocd-setup.md#2-dựng-nền-tảng-make-up) |
+| Pod `ErrImagePull` / `ImagePullBackOff` | Image chưa có trong registry, hoặc tag trong `values.yaml` sai | Chạy bước 4, đối chiếu tag với `curl -s localhost:5001/v2/<image>/tags/list` |
+| `make push-image` báo `connection refused` | Registry chưa chạy | `make registry` (hoặc `make up`) |
 | Đã build lại nhưng pod vẫn chạy code cũ | Build đè cùng tag | Build với tag mới, sửa `image.tag`, push |
 | Pod log báo `exec format error` | Image khác kiến trúc với node (vd. `amd64`) | Build lại trên máy này (ra `arm64`) hoặc dùng base image có bản `arm64` |
 

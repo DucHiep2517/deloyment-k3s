@@ -1,34 +1,42 @@
-# Hướng dẫn bật cluster k3d + Argo CD
+# Hướng dẫn dựng nền tảng local (k3d + Terraform + Argo CD)
 
 Tài liệu này có 2 luồng:
 
-- **Bật lại cluster đã có** (dùng hằng ngày, sau khi tắt máy / tắt Docker) → [mục 1](#1-bật-lại-cluster-đã-có).
-- **Dựng mới từ đầu** (máy mới, hoặc đã xoá cluster) → làm lần lượt [mục 2](#2-tạo-cluster-mới) đến [mục 6](#6-deploy-các-hệ-thống).
+- **Dựng mới hoặc bật lại** (máy mới, sau khi tắt máy / tắt Docker, sau khi xoá cluster) → [mục 2](#2-dựng-nền-tảng-make-up): chạy `make up`.
+- **Làm việc hằng ngày** với các hệ thống (thêm service, ra phiên bản mới, HTTPS…) → [mục 5](#5-các-hệ-thống-trong-apps).
 
 ## Tổng quan
 
 | Thành phần | Giá trị |
 |---|---|
-| Cluster | k3d `dev-cluster` (1 server + 2 agent), k3s `v1.35.5+k3s1`, kubectl context `k3d-dev-cluster` |
-| Ingress controller | NGINX Ingress Controller (bản F5/NGINX), IngressClass `nginx`. Traefik mặc định của k3s đã bị gỡ |
-| Argo CD | `v3.5.7`, namespace `argocd` |
-| Argo CD Applications | `nginx-ingress` (Helm chart từ `helm.nginx.com/stable`) và một Application cho mỗi hệ thống trong `apps/` (`v3m`, `hr-backend`, `questlab`), do ApplicationSet `apps` sinh ra |
-| Argo CD UI | <https://argocd.localhost> (cert tự ký, cổng 8443 cũng được) và <http://argocd.localhost:8080> |
-| Cửa vào các hệ thống | `v3m`: <https://gateway.localhost> (TLS, [xem mục HTTPS](#https-tls-cho-cửa-vào); cổng 8443 cũng được) và <http://gateway.localhost:8080>, `hr-backend`: <http://hr.localhost:8080>, `questlab`: <http://questlab.localhost:8080> |
+| Cluster | k3d `local` (1 server + 2 agent), k3s `v1.35.5+k3s1`, kubectl context `k3d-local`. Cấu hình: `k3d/cluster.yaml` |
+| Registry image | k3d `k3d-registry.localhost`: từ máy push vào `localhost:5001`, trong cluster kéo về `k3d-registry.localhost:5001`. Sống qua `make down` |
+| Terraform | `infra/local-ca` (CA local, state riêng) và `infra/envs/local` (gọi module `infra/modules/platform`) |
+| Argo CD | `v3.5.7` (chart `argo-cd` 10.11.7), namespace `argocd`, do Terraform cài |
+| Ingress controller | NGINX Ingress Controller (bản F5/NGINX), IngressClass `nginx`, do Argo CD cài từ `platform/nginx-ingress` |
+| Argo CD Applications | ApplicationSet `platform` (mỗi thư mục `platform/*`) và `apps` (mỗi thư mục `apps/*`), chỉ thư mục có `values-local.yaml` |
+| Argo CD UI | <https://argocd.localhost> (cổng 8443 cũng được) và <http://argocd.localhost:8080> |
+| Cửa vào các hệ thống | `v3m`: <https://gateway.localhost> và <http://gateway.localhost:8080>, `hr-backend`: <http://hr.localhost:8080>, `questlab`: <http://questlab.localhost:8080> |
+| Cluster cũ `dev-cluster` | Đóng băng làm dự phòng, xem [mục 9](#9-dev-cluster-đóng-băng) |
 
 Cấu trúc repo:
 
 ```
 deloyment-k3s/
-├── charts/spring-service/      # chart chung cho mọi service (Spring Boot, .NET...)
+├── Makefile                    # make up / down / push-image / test
+├── k3d/cluster.yaml            # cấu hình cluster k3d "local"
+├── infra/                      # Terraform
+│   ├── local-ca/               #   CA local, state riêng (sống qua make down)
+│   ├── modules/platform/       #   Argo CD, Secret TLS, Secret cluster, ApplicationSet (dùng lại cho AWS)
+│   └── envs/local/             #   môi trường local: trỏ context k3d-local, gọi module platform
+├── platform/                   # add-on do Argo CD cài, mỗi thư mục = 1 Application
+│   └── nginx-ingress/
 ├── apps/                       # mỗi thư mục = 1 hệ thống = 1 Application = 1 namespace
-│   ├── v3m/                    #   Chart.yaml (danh sách service) + values.yaml (cấu hình)
+│   ├── v3m/                    #   Chart.yaml + values.yaml + values-local.yaml
 │   ├── hr-backend/
 │   └── questlab/
-├── argocd/
-│   ├── apps-appset.yaml        # ApplicationSet: sinh Application cho mỗi thư mục apps/*
-│   ├── nginx-ingress-application.yaml
-│   └── argocd-server-ingress.yaml
+├── charts/spring-service/      # chart chung cho mọi service (Spring Boot, .NET...)
+├── tests/                      # kiểm tra render chart (make test)
 └── docs/
 ```
 
@@ -36,7 +44,7 @@ deloyment-k3s/
 
 ```
 Trình duyệt :8080 (HTTP) / :443 hoặc :8443 (HTTPS)
-  -> k3d-dev-cluster-serverlb :80 / :443 (container Docker, map cổng ra máy)
+  -> k3d-local-serverlb :80 / :443 (container Docker, map cổng ra máy)
   -> nginx-ingress-controller            (namespace nginx-ingress; HTTPS được giải mã tại đây)
        Host argocd.localhost   -> svc/argocd-server:443      (namespace argocd)
        Host gateway.localhost  -> svc/gateway-server:80      (namespace v3m)
@@ -46,12 +54,12 @@ Trình duyệt :8080 (HTTP) / :443 hoặc :8443 (HTTPS)
 
 Các service còn lại (`app-customer-service`, `sync-data-crm`…) không có Ingress, chỉ gọi được từ trong cluster.
 
-Argo CD đọc manifest từ GitHub (`https://github.com/DucHiep2517/deloyment-k3s.git`, nhánh `main`), không đọc từ máy local. Sửa chart hoặc values xong phải **commit + push** thì cluster mới đổi.
+Argo CD đọc `platform/` và `apps/` từ GitHub (`https://github.com/DucHiep2517/deloyment-k3s.git`, nhánh trong biến `repo_revision` của `infra/envs/local/variables.tf`), không đọc từ máy local. Sửa chart hoặc values xong phải **commit + push** thì cluster mới đổi.
 
-## 0. Chuẩn bị (một lần)
+## 1. Chuẩn bị (một lần)
 
 ```bash
-brew install k3d kubectl helm
+brew install k3d kubectl helm hashicorp/tap/terraform
 ```
 
 Cài và mở Docker Desktop. Vào *Settings → Resources* cấp RAM cho đủ mọi hệ thống: riêng `v3m` đã dùng khoảng 4.5 GiB (Argo CD, NGINX, 4 pod Spring). Chạy thêm `hr-backend` và `questlab` thì nên cấp **10–12 GiB** (máy có 16 GiB).
@@ -62,197 +70,117 @@ Kiểm tra:
 docker info --format '{{.ServerVersion}}'
 k3d version
 kubectl version --client
+terraform version
 ```
 
-## 1. Bật lại cluster đã có
-
-Dấu hiệu cluster đang tắt:
-
-```
-The connection to the server 0.0.0.0:61808 was refused - did you specify the right host or port?
-```
-
-hoặc
-
-```
-Cannot connect to the Docker daemon at unix:///Users/<user>/.docker/run/docker.sock
-```
-
-Nguyên nhân thường là Docker Desktop đang tắt. Các bước:
+## 2. Dựng nền tảng: `make up`
 
 ```bash
-# 1. Mở Docker Desktop và chờ daemon sẵn sàng
-open -a Docker
-until docker info >/dev/null 2>&1; do sleep 2; done
-
-# 2. Xem cluster. Nếu cột SERVERS là 0/1 thì start
-k3d cluster list
-k3d cluster start dev-cluster
-
-# 3. Trỏ kubectl vào đúng cluster và chờ node Ready
-kubectl config use-context k3d-dev-cluster
-kubectl wait --for=condition=Ready nodes --all --timeout=120s
-
-# 4. Chờ pod chạy lại
-kubectl get pods -A
+make up
 ```
 
-Container của k3d có restart policy `unless-stopped`, nên mở Docker Desktop là cluster tự chạy lại. Cluster chỉ đứng yên nếu trước đó đã tắt bằng `k3d cluster stop`, khi đó cần chạy `k3d cluster start` ở bước 2.
+`make up` làm lần lượt, bước nào đã có thì bỏ qua (chạy lại bao nhiêu lần cũng được):
 
-Nếu Docker bị tắt đột ngột, ngay sau khi bật lại sẽ thấy nhiều pod ở trạng thái `Unknown` hoặc `0/1`. Pod sẽ tự về `Running` sau 1–2 phút, không cần xoá. Có thể theo dõi bằng:
+| Bước | Target | Việc |
+|---|---|---|
+| 1 | `preflight` | Dừng ngay nếu cổng 8080/443/8443 đang bị chiếm (thường do `dev-cluster` đang chạy) |
+| 2 | `registry` | Tạo registry `k3d-registry.localhost` (cổng 5001), image lưu trong volume Docker `k3d-registry-data` |
+| 3 | `ca` | `terraform apply` trong `infra/local-ca`: lần đầu tạo CA local, các lần sau không đổi gì |
+| 4 | `cluster` | Chưa có cluster thì tạo từ `k3d/cluster.yaml`, có mà đang dừng thì bật lại; chờ 3 node `Ready` |
+| 5 | `platform` | `terraform apply` trong `infra/envs/local`: cài Argo CD, tạo Secret TLS, Secret cluster và ApplicationSet |
 
-```bash
-kubectl get pods -A -w
-```
-
-Kiểm tra Argo CD đã chạy lại:
-
-```bash
-kubectl get applications -n argocd
-# NAME            SYNC STATUS   HEALTH STATUS
-# hr-backend      Synced        Healthy
-# nginx-ingress   Synced        Healthy
-# questlab        Synced        Healthy
-# v3m             Synced        Healthy
-
-curl -s -o /dev/null -w '%{http_code}\n' http://argocd.localhost:8080/   # 200
-```
-
-Tắt cluster khi không dùng (giải phóng RAM, dữ liệu vẫn giữ):
+Cuối cùng `make up` in địa chỉ Argo CD, lệnh lấy mật khẩu `admin` và đường dẫn cert CA:
 
 ```bash
-k3d cluster stop dev-cluster
-```
-
-## 2. Tạo cluster mới
-
-```bash
-k3d cluster create dev-cluster \
-  --servers 1 \
-  --agents 2 \
-  -p "8080:80@loadbalancer" \
-  -p "443:443@loadbalancer" \
-  -p "8443:443@loadbalancer" \
-  --k3s-arg "--disable=traefik@server:0"
-```
-
-| Tham số | Ý nghĩa |
-|---|---|
-| `--servers 1 --agents 2` | 1 node control-plane, 2 node worker |
-| `-p "8080:80@loadbalancer"` | Cổng 8080 của máy → cổng 80 trong cluster (nơi NGINX Ingress lắng nghe) |
-| `-p "443:443@loadbalancer"` | Cổng 443 của máy → HTTPS của NGINX, để gọi `https://<host>` không cần ghi cổng |
-| `-p "8443:443@loadbalancer"` | Thêm một cổng HTTPS dự phòng (`https://<host>:8443`) |
-
-Cluster đang chạy muốn map thêm cổng thì dùng `k3d cluster edit` (container loadbalancer được tạo lại, mất kết nối vài giây). Cổng 443 của cluster hiện tại được thêm theo cách này:
-
-```bash
-k3d cluster edit dev-cluster --port-add "443:443@loadbalancer"
-docker port k3d-dev-cluster-serverlb      # xem các cổng đang map
-```
-| `--k3s-arg "--disable=traefik@server:0"` | Không cài Traefik vì cluster dùng NGINX Ingress Controller |
-
-k3d tự thêm context `k3d-dev-cluster` vào `~/.kube/config` và chuyển sang context đó. Kiểm tra:
-
-```bash
-kubectl get nodes                  # 3 node Ready
-kubectl get pods -n kube-system    # không có pod traefik
-```
-
-> Cluster hiện tại được tạo khi chưa có cờ `--disable=traefik`, Traefik được gỡ thủ công sau đó (tạo file `traefik.yaml.skip` trong thư mục manifests của k3s server rồi xoá HelmChart `traefik`, `traefik-crd`). Cluster này còn map thêm cổng `9098 -> 80`, chạy song song với 8080. Khi tạo mới thì dùng lệnh ở trên là đủ.
-
-## 3. Cài Argo CD
-
-```bash
-kubectl create namespace argocd
-
-kubectl apply -n argocd --server-side --force-conflicts \
-  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.5.7/manifests/install.yaml
-
-# Chờ các thành phần chính sẵn sàng
-kubectl -n argocd rollout status deploy/argocd-server --timeout=300s
-kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=300s
-kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=300s
-```
-
-`--server-side` là cần thiết vì CRD của Argo CD quá lớn, apply kiểu client-side có thể lỗi `metadata.annotations: Too long`.
-
-Lấy mật khẩu `admin`:
-
-```bash
-kubectl -n argocd get secret argocd-initial-admin-secret \
+kubectl --context k3d-local -n argocd get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Lúc này chưa có Ingress, nên vào UI tạm bằng port-forward:
+`make up` xong là Terraform đã xong, nhưng Argo CD còn cần **khoảng 1–2 phút** để cài NGINX Ingress và các hệ thống. Trong lúc đó `https://argocd.localhost` có thể báo lỗi kết nối/TLS. Theo dõi:
 
 ```bash
-kubectl port-forward svc/argocd-server -n argocd 8081:443
+kubectl --context k3d-local get applications -n argocd -w
 ```
 
-Mở <https://localhost:8081> (cert tự ký, bấm bỏ qua cảnh báo), đăng nhập `admin` / mật khẩu ở trên.
+Image của ứng dụng phải có trong registry thì pod mới chạy được, xem [mục 5.4](#54-ra-phiên-bản-mới-cho-một-service) và [build-docker-image.md](build-docker-image.md). Registry sống qua `make down`, nên chỉ phải push một lần.
 
-Repo `deloyment-k3s` đang public nên Argo CD đọc được mà không cần khai báo credentials.
-
-## 4. Cài NGINX Ingress Controller (qua Argo CD)
+Tắt cluster khi không dùng (giải phóng RAM, dữ liệu vẫn giữ), bật lại bằng `make up`:
 
 ```bash
-kubectl apply -f argocd/nginx-ingress-application.yaml
+k3d cluster stop local
 ```
 
-Argo CD sẽ cài Helm chart `nginx-ingress` 2.8.0 vào namespace `nginx-ingress` và tạo IngressClass `nginx` (đặt làm mặc định). Kiểm tra:
+Sau khi tắt Docker Desktop đột ngột, ngay sau khi bật lại sẽ thấy nhiều pod `Unknown` hoặc `0/1`. Chạy `make up` (hoặc chờ 1–2 phút), pod tự về `Running`.
+
+### Terraform làm gì
+
+- **`infra/local-ca`**: một CA tự ký (hạn 10 năm), xuất cert ra `infra/local-ca/.local/ca.crt`. State riêng nên `make down` không đụng tới: dựng lại cluster bao nhiêu lần thì CA vẫn vậy, máy chỉ cần tin CA một lần.
+- **`infra/modules/platform`** (dùng chung cho mọi môi trường, sau này cả AWS):
+  - Argo CD (chart `argo-cd`), kèm Ingress cho UI dùng Secret `argocd-ingress-tls`.
+  - Cert cho từng host trong `tls_ingresses`, ký bằng CA, lưu vào Secret `kubernetes.io/tls` (hạn 825 ngày, còn 30 ngày thì `make up` tự cấp lại).
+  - **Secret cluster** `in-cluster` (namespace `argocd`): label `environment=local`, annotation `repo_url`, `repo_revision`, `image_registry`. Đây là chỗ Terraform truyền thông tin hạ tầng sang Argo CD.
+  - ApplicationSet `platform` và `apps` (chart `argocd-apps`, nội dung ở `infra/modules/platform/applicationsets.yaml`), đọc label/annotation của Secret cluster.
+- **`infra/envs/local`**: điền giá trị của môi trường local cho module (registry, host, danh sách host cần HTTPS).
+
+State của Terraform chứa private key của CA và cert: các file `*.tfstate` đã gitignore, **không đưa lên Git**.
+
+### Kiểm tra không cần cluster
 
 ```bash
-kubectl get applications -n argocd nginx-ingress   # Synced / Healthy
-kubectl get ingressclass                           # nginx
-kubectl get svc -n nginx-ingress                   # nginx-ingress-controller, TYPE LoadBalancer
+make test   # terraform fmt + terraform test (provider giả lập) + render mọi chart với values-local.yaml
 ```
 
-## 5. Mở Argo CD UI qua Ingress
+## 3. Argo CD UI
+
+Mở <https://argocd.localhost> (hoặc <http://argocd.localhost:8080>), đăng nhập `admin` / mật khẩu ở [mục 2](#2-dựng-nền-tảng-make-up). Tên miền `*.localhost` tự trỏ về `127.0.0.1` nên không cần sửa `/etc/hosts`.
+
+Trình duyệt báo "Not secure" cho tới khi máy tin CA local ([mục 6](#6-https-tls)).
+
+`argocd-server` chỉ phục vụ HTTPS, nên Ingress có annotation `nginx.org/ssl-services: "argocd-server"` để NGINX gọi vào bằng HTTPS (cấu hình trong `infra/modules/platform/argocd.tf`). Port-forward vẫn dùng được:
 
 ```bash
-# Cert tự ký cho argocd.localhost (lưu trong certs/, đã gitignore; bỏ qua nếu đã có)
-mkdir -p certs
-openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
-  -keyout certs/argocd.localhost.key -out certs/argocd.localhost.crt \
-  -subj "/CN=argocd.localhost" -addext "subjectAltName=DNS:argocd.localhost"
-
-# Secret TLS cho Ingress. KHÔNG đặt tên argocd-server-tls: Argo CD dùng tên đó làm cert riêng của argocd-server
-kubectl -n argocd create secret tls argocd-ingress-tls \
-  --cert=certs/argocd.localhost.crt --key=certs/argocd.localhost.key
-
-kubectl apply -f argocd/argocd-server-ingress.yaml
+kubectl --context k3d-local port-forward svc/argocd-server -n argocd 8081:443   # https://localhost:8081
 ```
 
-Sau đó vào <https://argocd.localhost> (trình duyệt báo "Not secure" vì cert tự ký, bấm bỏ qua) hoặc <http://argocd.localhost:8080>. Tên miền `*.localhost` tự trỏ về `127.0.0.1` nên không cần sửa `/etc/hosts`. `https://` không ghi cổng cần cổng 443 của máy được map vào cluster ([mục 2](#2-tạo-cluster-mới)).
+## 4. Môi trường và ApplicationSet
+
+Hai ApplicationSet quét Git (repo và nhánh lấy từ annotation của Secret cluster):
+
+```
+platform/<add-on>/   có values-local.yaml  ->  Application <add-on>    ->  namespace <add-on>
+apps/<hệ thống>/     có values-local.yaml  ->  Application <hệ thống>  ->  namespace <hệ thống>
+```
+
+- Mỗi Application dùng `values.yaml` + `values-local.yaml` của thư mục đó.
+- **`values-local.yaml` là "vé" để lên môi trường local**: thư mục không có file này thì không được deploy lên local; xoá file này thì Application bị gỡ (tài nguyên vẫn chạy, xem bên dưới). Sau này môi trường AWS dùng `values-aws-dev.yaml` theo cùng cách.
+- `values.yaml` chỉ chứa cấu hình giống nhau ở mọi môi trường (cổng, resources, replica, route nội bộ…). Cái gì khác nhau theo môi trường (host Ingress, TLS, annotation của NGINX, biến môi trường kiểu `ASPNETCORE_ENVIRONMENT`) để ở `values-<môi trường>.yaml`.
+- Application `apps` nhận thêm `global.imageRegistry` (annotation `image_registry`), chart `spring-service` ghép thành `k3d-registry.localhost:5001/<image.repository>:<tag>`. Trong `values.yaml` chỉ ghi tên image ngắn.
+
+Sync policy của mọi Application là `automated` + `prune` + `selfHeal`:
+
+- Push lên nhánh Argo CD đọc → Argo CD tự sync (mặc định khoảng 3 phút một lần).
+- Sửa tay bằng `kubectl edit/scale/delete` → Argo CD tự trả về như trong Git.
+
+ApplicationSet bật `preserveResourcesOnDeletion: true`: xoá một thư mục (hoặc file `values-local.yaml`) thì Application bị xoá nhưng Deployment/Service **vẫn chạy**, phải tự dọn bằng `kubectl delete namespace <tên>` nếu muốn gỡ hẳn.
 
 Kiểm tra:
 
 ```bash
-curl --cacert certs/argocd.localhost.crt https://argocd.localhost/api/version   # {"Version":"v3.5.7"}
+kubectl --context k3d-local get applicationsets,applications -n argocd
+kubectl --context k3d-local get pods,svc,ingress -n v3m
 ```
 
-File này nằm trong `argocd/` nên Argo CD không tự áp dụng: sửa xong phải chạy lại `kubectl apply -f argocd/argocd-server-ingress.yaml`.
+Thêm add-on cho cluster (metrics-server, Prometheus…): tạo `platform/<add-on>/` giống `platform/nginx-ingress` (`Chart.yaml` khai báo chart gốc làm dependency, `values.yaml`, `values-local.yaml`), commit + push.
 
-`argocd-server` chỉ phục vụ HTTPS, nên Ingress có annotation `nginx.org/ssl-services: "argocd-server"` để NGINX gọi vào bằng HTTPS. Thiếu annotation này sẽ bị lỗi redirect hoặc 502. Cách port-forward ở mục 3 vẫn dùng được song song.
+## 5. Các hệ thống trong `apps/`
 
-## 6. Deploy các hệ thống
-
-### Mô hình
-
-Mỗi **hệ thống** là một thư mục trong `apps/`, và là một umbrella chart gồm 2 file:
+Mỗi **hệ thống** là một thư mục trong `apps/` và là một umbrella chart:
 
 - `Chart.yaml`: danh sách service của hệ thống. Mỗi service là một dependency tới chart chung `charts/spring-service`, **alias = tên service**.
-- `values.yaml`: cấu hình của từng service, mỗi service một mục trùng alias. Chỉ ghi những gì khác mặc định của chart.
+- `values.yaml`: cấu hình chung của từng service, mỗi service một mục trùng alias. Chỉ ghi những gì khác mặc định của chart.
+- `values-local.yaml`: cấu hình riêng của môi trường local (và là "vé" lên local).
 
-ApplicationSet `apps` (`argocd/apps-appset.yaml`) quét `apps/*` trên nhánh `main` và sinh cho mỗi thư mục một Argo CD Application (`kind: Application`):
-
-```
-apps/<hệ thống>/  ->  Application <hệ thống>  ->  namespace <hệ thống>
-```
-
-Argo CD tự chạy `helm dependency build` để lấy `charts/spring-service`, rồi render mọi service của hệ thống một lượt.
-
-| Hệ thống | Service (alias) | Công nghệ | Cổng app | Ingress |
+| Hệ thống | Service (alias) | Công nghệ | Cổng app | Ingress (local) |
 |---|---|---|---|---|
 | `v3m` | `gateway-server` | Spring Boot (Zuul) | `9095` | `gateway.localhost` |
 | | `app-customer-service` | Spring Boot | `9092` | không (nội bộ) |
@@ -268,71 +196,17 @@ Gọi giữa các service:
 - Khác hệ thống: thêm namespace, `http://<tên service>.<hệ thống>`, ví dụ `http://app-customer-service.v3m`.
 - Service lắng nghe cổng 80 (Service chuyển vào `containerPort` của app).
 
-### Tạo ApplicationSet (một lần)
+`hr-backend` và `questlab` sẽ báo `ImagePullBackOff` (Application `Degraded`) cho tới khi build image và push vào registry.
 
-Image được build local, không nằm trên registry nào, nên phải nạp vào các node của k3d trước. Chi tiết cách build xem [build-docker-image.md](build-docker-image.md).
-
-```bash
-kubectl apply -f argocd/apps-appset.yaml
-```
-
-Các Application được sinh ra có sync policy `automated` + `prune` + `selfHeal`:
-
-- Push lên `main` → Argo CD tự sync (mặc định kiểm tra khoảng 3 phút một lần).
-- Sửa tay bằng `kubectl edit/scale/delete` → Argo CD tự trả về như trong Git.
-
-ApplicationSet bật `preserveResourcesOnDeletion: true`: lỡ xoá ApplicationSet (hoặc một thư mục trong `apps/`) thì Application bị xoá nhưng Deployment/Service của hệ thống **vẫn chạy**, phải tự dọn bằng `kubectl delete namespace <hệ thống>` nếu muốn gỡ hẳn.
-
-Kiểm tra:
-
-```bash
-kubectl get applicationset -n argocd apps
-kubectl get applications -n argocd             # mỗi hệ thống một dòng, Synced / Healthy
-kubectl get pods,svc,ingress -n v3m
-
-# Cửa vào của hệ thống (qua Ingress)
-curl -i http://gateway.localhost:8080/actuator/health
-
-# Service nội bộ: port-forward Service về máy rồi gọi
-kubectl -n v3m port-forward svc/app-customer-service 9092:80
-curl -i http://localhost:9092/actuator/health          # ở terminal khác
-```
-
-`curl` trả về response của app là đã thông. Gọi host mà nhận `404` từ nginx thì Ingress chưa khớp host.
-
-### Chuyển cluster từ cấu trúc cũ (`spring-app`) sang `apps/`
-
-Trước kiến trúc này, hệ thống v3m chạy dưới Application `spring-app` (umbrella chart `services/`, namespace `spring-app`). Sau khi push kiến trúc mới, thư mục `services/` không còn trên `main`, nên Application `spring-app` báo lỗi `app path does not exist` nhưng **các pod cũ vẫn chạy** (Argo CD không render được thì không sync, không xoá gì).
-
-Chuyển sang Application `v3m` (namespace `v3m`, pod được tạo mới):
-
-```bash
-# 1. Gỡ Application cũ. Nó không có finalizer nên các service vẫn chạy
-kubectl -n argocd get application spring-app -o jsonpath='{.metadata.finalizers}'   # phải trống
-kubectl -n argocd delete application spring-app
-
-# 2. Gỡ service cũ (giải phóng RAM và host gateway.localhost)
-kubectl delete namespace spring-app
-
-# 3. Tạo ApplicationSet: sinh Application v3m, hr-backend, questlab
-kubectl apply -f argocd/apps-appset.yaml
-```
-
-Gateway mất kết nối khoảng 30 giây, trong lúc Spring Boot khởi động trong namespace `v3m`. Không đảo bước 2 và 3: chạy song song 2 bản thì tốn gấp đôi RAM và có 2 Ingress cùng host `gateway.localhost`, NGINX chỉ dùng cái cũ.
-
-`hr-backend` và `questlab` sẽ báo `ImagePullBackOff` cho tới khi build và import image (xem [build-docker-image.md](build-docker-image.md)).
-
-Namespace `v3m` mới nên chưa có Secret `gateway-tls`: tạo lại theo [mục HTTPS](#https-tls-cho-cửa-vào) để bật HTTPS cho gateway.
-
-### Thêm service vào một hệ thống
+### 5.1 Thêm service vào một hệ thống
 
 Ví dụ thêm `order-service` vào `v3m`:
 
-1. Build và import image:
+1. Build image và đưa vào registry:
 
    ```bash
    docker build -t order-service:1.0.0 .
-   k3d image import order-service:1.0.0 -c dev-cluster
+   make push-image IMAGE=order-service:1.0.0
    ```
 
 2. Thêm một dependency vào `apps/v3m/Chart.yaml` (alias = tên service):
@@ -349,33 +223,35 @@ Ví dụ thêm `order-service` vào `v3m`:
    ```yaml
    order-service:
      image:
-       repository: order-service
+       repository: order-service   # tên ngắn, registry do Argo CD ghép vào
        tag: "1.0.0"
-     containerPort: 8080   # server.port của app
+     containerPort: 8080           # server.port của app
    ```
 
-4. Commit + push lên `main`. Khoảng 3 phút sau Argo CD sync Application `v3m` và tạo thêm `order-service`. Muốn có ngay thì xem lệnh ép refresh ở [mục 7](#7-kiểm-tra-nhanh).
+4. Commit + push. Khoảng 3 phút sau Argo CD sync Application `v3m` và tạo thêm `order-service`. Muốn có ngay thì xem lệnh ép refresh ở [mục 7](#7-kiểm-tra-nhanh).
 
 Thiếu một trong hai bước 2 và 3 thì service không được tạo. Có mục trong `values.yaml` mà không có dependency thì Helm bỏ qua mục đó, không báo lỗi. Có dependency mà không có mục values thì chart báo lỗi `image.repository là bắt buộc`.
 
-Xem trước YAML sẽ được tạo ra:
+Xem trước YAML sẽ được tạo ra (giống Argo CD render):
 
 ```bash
-helm dependency build apps/v3m && helm template v3m apps/v3m --namespace v3m
+helm dependency update apps/v3m && helm template v3m apps/v3m --namespace v3m \
+  -f apps/v3m/values.yaml -f apps/v3m/values-local.yaml \
+  --set global.imageRegistry=k3d-registry.localhost:5001
 ```
 
-Service mới là nội bộ. Chỉ khi nó là cửa vào của hệ thống mới thêm Ingress vào mục của nó:
+Service mới là nội bộ. Chỉ khi nó là cửa vào của hệ thống mới bật Ingress: `ingress.enabled: true` trong `values.yaml`, host trong `values-local.yaml`:
 
 ```yaml
+# apps/v3m/values-local.yaml
 order-service:
   ingress:
-    enabled: true
     host: order.localhost   # -> http://order.localhost:8080 ; bỏ trống = order-service.localhost
 ```
 
-Host Ingress phải **khác nhau giữa mọi hệ thống**, vì cả cluster dùng chung một NGINX trên cổng 8080. Tên service thì được trùng nếu khác hệ thống (khác namespace).
+Host Ingress phải **khác nhau giữa mọi hệ thống**, vì cả cluster dùng chung một NGINX. Tên service thì được trùng nếu khác hệ thống (khác namespace).
 
-### Thêm hệ thống mới
+### 5.2 Thêm hệ thống mới
 
 Ví dụ thêm hệ thống `crm`:
 
@@ -394,43 +270,66 @@ Ví dụ thêm hệ thống `crm`:
    ```
 
 2. Tạo `apps/crm/values.yaml` với một mục `crm-service:` như ở trên.
-3. Commit + push. ApplicationSet tự tạo Application `crm` và namespace `crm`, không cần `kubectl apply` thêm gì. Muốn có ngay thì ép ApplicationSet đọc lại Git:
+3. Tạo `apps/crm/values-local.yaml` (**bắt buộc** để lên môi trường local, không được rỗng), ví dụ host Ingress của cửa vào:
+
+   ```yaml
+   crm-service:
+     ingress:
+       host: crm.localhost
+   ```
+
+4. Commit + push. ApplicationSet tự tạo Application `crm` và namespace `crm`. Muốn có ngay thì ép ApplicationSet đọc lại Git:
 
    ```bash
-   kubectl -n argocd annotate applicationset apps \
+   kubectl --context k3d-local -n argocd annotate applicationset apps \
      argocd.argoproj.io/application-set-refresh=true --overwrite
    ```
 
-Tên thư mục là tên Application và namespace, nên chỉ dùng chữ thường, số và dấu `-`.
+Tên thư mục là tên Application và namespace, nên chỉ dùng chữ thường, số và dấu `-`. Chạy `make test` trước khi push: nó báo hệ thống nào thiếu `values-local.yaml` hoặc không render được.
 
-### Service không phải Java (ví dụ .NET)
+### 5.3 Service không phải Java (ví dụ .NET)
 
-Chart chung chỉ có một chỗ dành riêng cho Java: biến `JAVA_TOOL_OPTIONS` trong `env` mặc định. Service .NET ghi đè `env` để bỏ biến đó (Helm **thay hẳn** list chứ không ghép), như `hr-be` trong `apps/hr-backend/values.yaml`:
+Chart chung chỉ có một chỗ dành riêng cho Java: biến `JAVA_TOOL_OPTIONS` trong `env` mặc định. Service .NET bỏ biến đó bằng `env: []` trong `values.yaml` và đặt biến theo môi trường ở `values-<môi trường>.yaml`, như `hr-be`:
 
 ```yaml
+# apps/hr-backend/values.yaml
 hr-be:
   containerPort: 8080          # ASP.NET Core 8 mặc định lắng nghe 8080
+  env: []
+
+# apps/hr-backend/values-local.yaml
+hr-be:
   env:
     - name: ASPNETCORE_ENVIRONMENT
       value: Development
 ```
 
-Tương tự, service Java nào ghi đè `env` thì phải ghi lại `JAVA_TOOL_OPTIONS`, nếu không JVM chỉ dùng 25% RAM limit làm heap.
+Helm **thay hẳn** list chứ không ghép: service Java nào ghi đè `env` thì phải ghi lại `JAVA_TOOL_OPTIONS`, nếu không JVM chỉ dùng 25% RAM limit làm heap.
 
-### Giá trị mặc định của chart
+### 5.4 Ra phiên bản mới cho một service
 
-Ghi đè trong mục của service trong `apps/<hệ thống>/values.yaml` nếu cần:
+1. Build image với tag mới, ví dụ `app-customer-service:1.0.1`.
+2. `make push-image IMAGE=app-customer-service:1.0.1`
+3. Sửa `image.tag` trong mục của service đó, ví dụ mục `app-customer-service` trong `apps/v3m/values.yaml`.
+4. Commit + push. Argo CD sẽ rollout.
+
+Không ghi đè cùng một tag: `pullPolicy` là `IfNotPresent`, node đã có tag cũ sẽ không lấy image mới. Xem image đang có trong registry: `curl -s localhost:5001/v2/_catalog`, `curl -s localhost:5001/v2/<image>/tags/list`.
+
+### 5.5 Giá trị mặc định của chart
+
+Ghi đè trong mục của service trong `apps/<hệ thống>/values.yaml` (hoặc `values-<môi trường>.yaml`) nếu cần:
 
 | Key | Mặc định |
 |---|---|
 | `replicaCount` | `1` |
 | `containerPort` | `8080` |
+| `image.repository` | Bắt buộc. Tên ngắn; registry lấy từ `global.imageRegistry` do Argo CD truyền vào |
 | `resources` | request `100m / 512Mi`, limit `1 CPU / 1Gi` |
 | `env` | `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60.0` |
 | `startupProbe` / `readinessProbe` / `livenessProbe` | Tắt. Ví dụ bật với Actuator có sẵn trong `charts/spring-service/values.yaml` |
 | `ingress.enabled` | `false` (nội bộ). Bật lên thì `ingress.host` mặc định là `<tên service>.localhost` |
 | `ingress.annotations` | `{}`. Annotation của NGINX cho Ingress, ví dụ `nginx.org/ssl-redirect: "false"` |
-| `ingress.tls.secretName` | `""` (chỉ HTTP). Đặt tên Secret TLS thì bật HTTPS, xem [mục HTTPS](#https-tls-cho-cửa-vào) |
+| `ingress.tls.secretName` | `""` (chỉ HTTP). Đặt tên Secret TLS thì bật HTTPS, xem [mục 6](#6-https-tls) |
 
 Lưu ý:
 
@@ -439,83 +338,13 @@ Lưu ý:
 - Các service trong cùng hệ thống chung một Application: một service cấu hình sai (không render được) thì cả hệ thống đó báo lỗi và **không service nào** của nó được sync cho tới khi sửa xong. Các hệ thống khác không bị ảnh hưởng.
 - 3 node k3d dùng chung RAM của Docker Desktop, dù mỗi node báo có 8 GiB riêng. Kubernetes không chặn khi tổng RAM vượt quá, nên phải tự theo dõi bằng `kubectl top nodes`.
 
-### HTTPS (TLS) cho cửa vào
-
-`gateway-server` nhận cả HTTP và HTTPS:
-
-```
-https://gateway.localhost      -> NGINX giải mã TLS (cert trong Secret gateway-tls) -> http://gateway-server:80 -> pod :9095
-https://gateway.localhost:8443 -> (như trên, cổng dự phòng)
-http://gateway.localhost:8080  -> NGINX                                            -> http://gateway-server:80 -> pod :9095
-```
-
-TLS kết thúc ở NGINX, app vẫn chạy HTTP như cũ nên không phải sửa code hay cấu hình app.
-
-Cấu hình trong `apps/v3m/values.yaml`:
-
-```yaml
-gateway-server:
-  ingress:
-    enabled: true
-    host: gateway.localhost
-    tls:
-      secretName: gateway-tls            # Secret TLS cùng namespace v3m
-    annotations:
-      nginx.org/ssl-redirect: "false"    # giữ HTTP 8080 song song HTTPS
-```
-
-`https://gateway.localhost` (không ghi cổng) cần cổng 443 của máy được map vào cluster, xem [mục 2](#2-tạo-cluster-mới). Thiếu mapping này thì trình duyệt báo không kết nối được (connection refused), chưa tới bước TLS.
-
-`ssl-redirect: "false"` giữ HTTP 8080 chạy song song. Đổi thành `"true"` thì mọi request HTTP bị chuyển sang `https://gateway.localhost`.
-
-**Cert và Secret.** Cert hiện tại là cert tự ký, tạo bằng openssl, có hạn tới 02/2029. File nằm trong `certs/` ở máy local. Thư mục này có trong `.gitignore` vì chứa private key, nên **không có trên GitHub**. Secret cũng tạo bằng `kubectl`, không nằm trong Git, nên Argo CD không quản lý và không xoá nó:
-
-```bash
-# Tạo cert (chỉ làm lại khi mất thư mục certs/ hoặc cert hết hạn)
-mkdir -p certs
-openssl req -x509 -newkey rsa:2048 -sha256 -days 825 -nodes \
-  -keyout certs/gateway.localhost.key -out certs/gateway.localhost.crt \
-  -subj "/CN=gateway.localhost" -addext "subjectAltName=DNS:gateway.localhost"
-
-# Tạo Secret (làm lại sau khi xoá namespace v3m hoặc dựng cluster mới)
-kubectl -n v3m create secret tls gateway-tls \
-  --cert=certs/gateway.localhost.crt --key=certs/gateway.localhost.key
-
-# Thay cert trong Secret đã có
-kubectl -n v3m create secret tls gateway-tls \
-  --cert=certs/gateway.localhost.crt --key=certs/gateway.localhost.key \
-  --dry-run=client -o yaml | kubectl apply -f -
-```
-
-Thiếu Secret (dựng cluster mới, xoá namespace `v3m`…) thì HTTP vẫn chạy, nhưng NGINX từ chối HTTPS cho host đó. Tạo lại Secret theo lệnh trên là được, không phải sửa Git.
-
-Kiểm tra:
-
-```bash
-# Tin đúng cert tự ký này (không cần -k)
-curl --cacert certs/gateway.localhost.crt https://gateway.localhost/actuator/health
-
-# Xem cert NGINX đang trả về
-openssl s_client -connect localhost:443 -servername gateway.localhost </dev/null 2>/dev/null \
-  | openssl x509 -noout -subject -dates
-```
-
-Trình duyệt sẽ báo "Not secure" vì cert tự ký, bấm bỏ qua để vào. Muốn hết cảnh báo thì cho macOS tin cert này:
-
-```bash
-sudo security add-trusted-cert -d -r trustRoot \
-  -k /Library/Keychains/System.keychain certs/gateway.localhost.crt
-```
-
-Bật HTTPS cho cửa vào của hệ thống khác (ví dụ `hr.localhost`) làm tương tự: tạo cert với `CN`/`subjectAltName` là host đó, tạo Secret trong namespace của hệ thống, rồi thêm `ingress.tls.secretName` và annotation vào mục của service.
-
-### Gọi API qua gateway
+### 5.6 Gọi API qua gateway
 
 Khi gọi một API, đối chiếu 3 chỗ:
 
 | Cần biết | Xem ở đâu |
 |---|---|
-| Gọi vào host nào | `ingress.host` trong `apps/<hệ thống>/values.yaml` (hoặc `kubectl get ingress -A`). v3m: `https://gateway.localhost` |
+| Gọi vào host nào | `ingress.host` trong `apps/<hệ thống>/values-local.yaml` (hoặc `kubectl get ingress -A`). v3m: `https://gateway.localhost` |
 | Path nào tới service nào | Mục `zuul.routes` trong `application.yml` của `gateway-server` (source `Git3T/BE/gateway-server`), cộng phần ghi đè trong `apps/v3m/values.yaml` (bên dưới) |
 | Endpoint, tham số, body | Swagger của từng service (bên dưới) |
 
@@ -550,7 +379,7 @@ gateway-server:
 
 ```bash
 curl -X POST https://gateway.localhost/app/auth/login \
-  --cacert certs/gateway.localhost.crt \
+  --cacert infra/local-ca/.local/ca.crt \
   -H 'Content-Type: application/json' \
   -d '{"phone": "<số điện thoại>", "password": "<mật khẩu>"}'
 ```
@@ -560,29 +389,69 @@ Gateway báo lỗi trong **body**, HTTP status vẫn là 200: `{"httpCode":401,"
 **Swagger.** `app-customer-service` và `sync-data-crm` có Swagger UI. Hai service này là nội bộ, nên port-forward về máy rồi mở:
 
 ```bash
-kubectl -n v3m port-forward svc/app-customer-service 9092:80   # http://localhost:9092/swagger-ui.html
-kubectl -n v3m port-forward svc/sync-data-crm 8084:80          # http://localhost:8084/swagger-ui.html
+kubectl --context k3d-local -n v3m port-forward svc/app-customer-service 9092:80   # http://localhost:9092/swagger-ui.html
+kubectl --context k3d-local -n v3m port-forward svc/sync-data-crm 8084:80          # http://localhost:8084/swagger-ui.html
 ```
 
 Trên Swagger UI bấm **Authorize**, nhập `Bearer <JWT>` để gọi các API cần đăng nhập. Path trên Swagger là path của service. Gọi qua gateway thì thêm tiền tố route, ví dụ `/auth/login` thành `/app/auth/login`.
 
-### Ra phiên bản mới cho một service
+## 6. HTTPS (TLS)
 
-1. Build image với tag mới, ví dụ `app-customer-service:1.0.1`.
-2. `k3d image import app-customer-service:1.0.1 -c dev-cluster`
-3. Sửa `image.tag` trong mục của service đó, ví dụ mục `app-customer-service` trong `apps/v3m/values.yaml`.
-4. Commit + push lên `main`. Argo CD sẽ rollout.
+`argocd.localhost` và `gateway.localhost` nhận cả HTTP (cổng 8080) và HTTPS (cổng 443, hoặc 8443):
 
-Không ghi đè cùng một tag: `pullPolicy` là `IfNotPresent`, node đã có tag cũ sẽ không lấy image mới.
+```
+https://gateway.localhost      -> NGINX giải mã TLS (cert trong Secret gateway-tls) -> http://gateway-server:80 -> pod :9095
+http://gateway.localhost:8080  -> NGINX                                            -> http://gateway-server:80 -> pod :9095
+```
+
+TLS kết thúc ở NGINX, app vẫn chạy HTTP như cũ nên không phải sửa code hay cấu hình app.
+
+**Cert.** Terraform ký cert cho từng host bằng **CA local** (`infra/local-ca`) và tạo Secret trong namespace của hệ thống. Không còn tạo cert bằng `openssl` hay Secret bằng `kubectl`. Danh sách host nằm trong `tls_ingresses` của `infra/envs/local/main.tf`.
+
+**Cho máy tin CA (một lần cho mọi host, kể cả sau khi dựng lại cluster):**
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain infra/local-ca/.local/ca.crt
+```
+
+Chưa tin CA thì trình duyệt báo "Not secure" (bấm bỏ qua để vào), còn `curl` cần `--cacert`:
+
+```bash
+curl --cacert infra/local-ca/.local/ca.crt https://gateway.localhost/actuator/health
+curl --cacert infra/local-ca/.local/ca.crt https://argocd.localhost/api/version   # {"Version":"v3.5.7"}
+
+# Xem cert NGINX đang trả về
+openssl s_client -connect localhost:443 -servername gateway.localhost </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+**Bật HTTPS cho cửa vào khác** (ví dụ `hr.localhost`):
+
+1. Thêm một mục vào `tls_ingresses` trong `infra/envs/local/main.tf`:
+
+   ```hcl
+   hr = {
+     host        = "hr.localhost"
+     namespace   = "hr-backend"
+     secret_name = "hr-tls"
+   }
+   ```
+
+2. `make up` (Terraform tạo cert + Secret `hr-tls` trong namespace `hr-backend`).
+3. Trong `apps/hr-backend/values-local.yaml`, mục `hr-be.ingress`: thêm `tls.secretName: hr-tls` và annotation `nginx.org/ssl-redirect: "false"` (giữ HTTP 8080 song song), commit + push.
+
+`ssl-redirect: "false"` giữ HTTP 8080 chạy song song. Đổi thành `"true"` thì mọi request HTTP bị chuyển sang `https://<host>`.
 
 ## 7. Kiểm tra nhanh
 
 ```bash
-kubectl config current-context                  # k3d-dev-cluster
+kubectl config current-context                  # k3d-local (hoặc luôn ghi --context k3d-local)
 kubectl get nodes                               # 3 node Ready
-kubectl get pods -A | grep -vE 'Running|Completed'   # không còn dòng nào
-kubectl get applications -n argocd              # tất cả Synced / Healthy
+kubectl get pods -A | grep -vE 'Running|Completed'   # không còn dòng nào (trừ hệ thống chưa có image)
+kubectl get applications -n argocd              # Synced; Healthy (hr-backend, questlab Degraded khi chưa có image)
 curl -s -o /dev/null -w '%{http_code}\n' http://argocd.localhost:8080/   # 200
+make test                                       # kiểm tra không cần cluster
 ```
 
 Ép Argo CD đọc lại Git ngay (không chờ chu kỳ 3 phút):
@@ -592,8 +461,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://argocd.localhost:8080/   # 200
 kubectl -n argocd annotate application v3m \
   argocd.argoproj.io/refresh=hard --overwrite
 
-# Thêm hoặc xoá thư mục hệ thống trong apps/
+# Thêm hoặc xoá thư mục (hoặc values-local.yaml) trong apps/ hoặc platform/
 kubectl -n argocd annotate applicationset apps \
+  argocd.argoproj.io/application-set-refresh=true --overwrite
+kubectl -n argocd annotate applicationset platform \
   argocd.argoproj.io/application-set-refresh=true --overwrite
 ```
 
@@ -601,30 +472,57 @@ kubectl -n argocd annotate applicationset apps \
 
 | Triệu chứng | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| `connection to the server 0.0.0.0:61808 was refused` | Docker Desktop hoặc cluster đang tắt | Làm theo [mục 1](#1-bật-lại-cluster-đã-có) |
+| `make up` báo `cổng ... đang bị chiếm` | `dev-cluster` (hoặc tiến trình khác) đang giữ cổng 8080/443/8443 | `k3d cluster stop dev-cluster`, hoặc `lsof -nP -iTCP:<cổng> -sTCP:LISTEN` rồi tắt tiến trình đó |
+| `make up` báo `Cảnh báo: commit hiện tại ... chưa có trên origin/...` | Commit chưa push, Argo CD đọc GitHub nên không thấy | `git push`, rồi chờ hoặc ép refresh (mục 7) |
+| `connection to the server 0.0.0.0:<port> was refused` | Docker Desktop hoặc cluster đang tắt | `open -a Docker`, rồi `make up` |
 | `Cannot connect to the Docker daemon` | Docker Desktop chưa chạy | `open -a Docker`, chờ vài giây |
-| Bấm mở Docker Desktop không hiện cửa sổ, nhưng `docker info` vẫn chạy | Giao diện đã tắt, engine vẫn chạy ngầm, nên `open -a Docker` không mở lại được | `docker desktop restart` (cluster dừng khoảng 1 phút rồi tự chạy lại) |
-| kubectl trỏ nhầm cluster | Context khác đang được chọn | `kubectl config use-context k3d-dev-cluster` |
-| Pod `Unknown` / `0/1` ngay sau khi bật lại | Node vừa khởi động, kubelet đang dựng lại pod | Chờ 1–2 phút |
-| Pod `ErrImagePull` / `ImagePullBackOff` | Image chưa được import vào node, nên k8s đi kéo từ Docker Hub và không thấy | `k3d image import <image>:<tag> -c dev-cluster` |
+| Bấm mở Docker Desktop không hiện cửa sổ, nhưng `docker info` vẫn chạy | Giao diện đã tắt, engine vẫn chạy ngầm | `open -a "/Applications/Docker.app/Contents/MacOS/Docker Desktop.app" --args --reason=open-tray --name=dashboard`, hoặc `docker desktop restart` (cluster dừng khoảng 1 phút rồi tự chạy lại) |
+| Agent restart liên tục sau khi bật cluster, log `failed to find interface with specified node ip` | Docker đổi IP của 2 agent khi bật cùng lúc | Thường tự hết sau vài lần restart (`make up` chờ sẵn). Nếu không: `docker stop k3d-local-agent-0 k3d-local-agent-1`, rồi `docker start k3d-local-agent-0`, sau đó `docker start k3d-local-agent-1` |
+| `https://argocd.localhost` lỗi kết nối/TLS ngay sau `make up` | Argo CD chưa cài xong NGINX Ingress | Chờ 1–2 phút, xem `kubectl get applications -n argocd` |
+| kubectl trỏ nhầm cluster | Context khác đang được chọn | `kubectl config use-context k3d-local` |
+| Pod `ErrImagePull` / `ImagePullBackOff` | Image chưa có trong registry, hoặc tag trong `values.yaml` sai | `make push-image IMAGE=<tên>:<tag>`, đối chiếu với `curl -s localhost:5001/v2/<tên>/tags/list` |
 | Pod restart liên tục, `OOMKilled` | Thiếu RAM | Tăng RAM cho Docker Desktop; xem `resources` và `JAVA_TOOL_OPTIONS` trong `values.yaml` |
+| Hệ thống mới không có Application | Thiếu (hoặc rỗng) `values-local.yaml`, hoặc chưa push | `make test`; push; ép ApplicationSet refresh (mục 7) |
 | Application báo `image.repository là bắt buộc` | Có dependency trong `Chart.yaml` mà thiếu mục cùng tên trong `values.yaml` (thường do gõ sai alias) | Đối chiếu alias với tên mục trong `values.yaml` |
-| Application `spring-app` báo `app path does not exist` | Cấu trúc cũ, thư mục `services/` đã bị xoá | Làm theo mục [Chuyển cluster từ cấu trúc cũ](#chuyển-cluster-từ-cấu-trúc-cũ-spring-app-sang-apps) |
-| `https://gateway.localhost:8443` lỗi handshake (`unrecognized name`, `SSL_ERROR...`) | Ingress chưa có `tls`, hoặc thiếu Secret `gateway-tls` trong namespace `v3m` (ví dụ sau khi xoá namespace) | Tạo lại Secret theo [mục HTTPS](#https-tls-cho-cửa-vào); kiểm tra `kubectl -n v3m get secret gateway-tls` |
-| `https://gateway.localhost` báo connection refused (cổng 8443 thì vào được) | Cổng 443 của máy chưa map vào cluster | `k3d cluster edit dev-cluster --port-add "443:443@loadbalancer"` ([mục 2](#2-tạo-cluster-mới)) |
-| Gọi qua gateway trả 500 `Connect to localhost:9092 ... Connection refused` | Route của gateway còn trỏ theo môi trường cũ | Kiểm tra `SPRING_APPLICATION_JSON` của `gateway-server` trong `apps/v3m/values.yaml` ([mục Gọi API qua gateway](#gọi-api-qua-gateway)) |
-| `curl` báo `self-signed certificate` | Cert tự ký, máy chưa tin | Dùng `curl --cacert certs/gateway.localhost.crt ...`, hoặc cho macOS tin cert ([mục HTTPS](#https-tls-cho-cửa-vào)) |
-| `https://argocd.localhost` lỗi bắt tay TLS, còn `http://argocd.localhost:8080` vẫn vào được | Thiếu Secret `argocd-ingress-tls` (dựng cluster mới…), hoặc Ingress của Argo CD chưa có `tls` | Tạo Secret và `kubectl apply -f argocd/argocd-server-ingress.yaml` ([mục 5](#5-mở-argo-cd-ui-qua-ingress)) |
+| `https://gateway.localhost` lỗi handshake (`unrecognized name`, `SSL_ERROR...`) | Ingress chưa có `tls`, hoặc thiếu Secret `gateway-tls` (ví dụ sau khi xoá namespace `v3m`) | `make up` (Terraform tạo lại Secret); kiểm tra `kubectl -n v3m get secret gateway-tls` |
+| `curl` báo `self-signed certificate in certificate chain` | Máy chưa tin CA local | `curl --cacert infra/local-ca/.local/ca.crt ...`, hoặc cho macOS tin CA ([mục 6](#6-https-tls)) |
+| Gọi qua gateway trả 500 `Connect to localhost:9092 ... Connection refused` | Route của gateway còn trỏ theo môi trường cũ | Kiểm tra `SPRING_APPLICATION_JSON` của `gateway-server` trong `apps/v3m/values.yaml` ([mục 5.6](#56-gọi-api-qua-gateway)) |
+| `argocd.localhost:8080` trả 502 | `argocd-server` chưa Ready | `kubectl -n argocd get pods` |
 | Mở `http://argocd.localhost` (không cổng) báo không kết nối được | Cổng 80 của máy không map vào cluster | Dùng `https://argocd.localhost` hoặc `http://argocd.localhost:8080` |
-| `argocd.localhost:8080` trả 404 | Chưa apply Ingress của Argo CD, hoặc `nginx-ingress` chưa Healthy | Làm lại [mục 4](#4-cài-nginx-ingress-controller-qua-argo-cd) và [mục 5](#5-mở-argo-cd-ui-qua-ingress) |
-| `argocd.localhost:8080` trả 502 | `argocd-server` chưa Ready, hoặc thiếu annotation `nginx.org/ssl-services` | `kubectl -n argocd get pods`; kiểm tra file `argocd/argocd-server-ingress.yaml` |
 | Application `OutOfSync` mãi không đổi | Commit chưa push lên GitHub | `git push`, rồi ép refresh (mục 7) |
-| Cổng 8080 bị chiếm khi tạo cluster | Có tiến trình khác dùng 8080 | `lsof -i :8080`, tắt tiến trình đó hoặc đổi `-p "<cổng khác>:80@loadbalancer"` |
 
-## 9. Xoá cluster
+## 9. `dev-cluster` (đóng băng)
+
+`dev-cluster` là cluster k3d cũ (dựng tay theo phiên bản trước của tài liệu này). Nó được **đóng băng làm dự phòng**: ApplicationSet `apps` của nó đọc tag Git `dev-cluster-last` (commit `6edea8d`) thay vì `main`, nên chạy được mãi như ở commit đó và **không nhận thay đổi mới** của repo.
+
+- Chỉ chạy một trong hai cluster mỗi lúc (trùng cổng 8080/443/8443, không đủ RAM):
+
+  ```bash
+  k3d cluster stop local && k3d cluster start dev-cluster    # sang dev-cluster (context k3d-dev-cluster)
+  k3d cluster stop dev-cluster && make up                    # về local
+  ```
+
+- Image của `dev-cluster` vẫn nạp bằng `k3d image import <image>:<tag> -c dev-cluster` (nó không dùng registry).
+- HTTPS của `dev-cluster` dùng cert tự ký cũ trong `certs/` (Secret tạo bằng `kubectl`).
+- Lỡ tay trỏ ApplicationSet của `dev-cluster` về `main` thì nó sẽ prune theo `main` (mất Ingress của gateway, `hr-be` mất biến môi trường). Trỏ lại tag:
+
+  ```bash
+  git show dev-cluster-last:argocd/apps-appset.yaml \
+    | sed -e 's/revision: main/revision: dev-cluster-last/' -e 's/targetRevision: main/targetRevision: dev-cluster-last/' \
+    | kubectl --context k3d-dev-cluster apply -f -
+  ```
+
+- Hướng dẫn đầy đủ của cách dựng cũ: `git show dev-cluster-last:docs/k3d-argocd-setup.md`.
+
+## 10. Xoá cluster
 
 ```bash
-k3d cluster delete dev-cluster
+make down
 ```
 
-Lệnh này xoá toàn bộ cluster: Argo CD, các app, dữ liệu, cả image đã import. Muốn dùng lại thì làm từ [mục 2](#2-tạo-cluster-mới).
+Xoá cluster `local` (Argo CD, các app) và state Terraform của `infra/envs/local`. **Giữ** registry cùng image và CA local, nên `make up` dựng lại được ngay. Muốn xoá hẳn cả registry và CA:
+
+```bash
+k3d registry delete k3d-registry.localhost && docker volume rm k3d-registry-data
+terraform -chdir=infra/local-ca destroy    # sau đó phải tin lại CA mới trên máy
+```
