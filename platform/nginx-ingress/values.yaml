@@ -1,0 +1,7 @@
+# Cấu hình giống nhau ở mọi môi trường. Cấu hình riêng ở values-<môi trường>.yaml.
+nginx-ingress:
+  controller:
+    ingressClass:
+      name: nginx
+      # Ingress không ghi ingressClassName cũng do nginx xử lý
+      setAsDefaultIngress: true

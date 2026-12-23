@@ -1,0 +1,13 @@
+# NGINX Ingress Controller (bản của F5/NGINX: github.com/nginx/kubernetes-ingress).
+# ApplicationSet platform tạo Application nginx-ingress, namespace nginx-ingress.
+# Tên tài nguyên lấy theo tên Application (release), nên vẫn là nginx-ingress-controller như trước.
+apiVersion: v2
+name: platform-nginx-ingress
+description: Add-on NGINX Ingress Controller, tạo IngressClass "nginx" (mặc định)
+type: application
+version: 0.1.0
+
+dependencies:
+  - name: nginx-ingress
+    version: 2.8.0
+    repository: https://helm.nginx.com/stable

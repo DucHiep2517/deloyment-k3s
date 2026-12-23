@@ -1,0 +1,8 @@
+# NGINX Ingress Controller trên môi trường local (cluster k3d "local").
+# File này cũng là "vé" để ApplicationSet cài add-on này lên local.
+nginx-ingress:
+  controller:
+    service:
+      # k3d: servicelb của k3s nhận Service LoadBalancer, loadbalancer của k3d map cổng 8080/443/8443 vào.
+      # Trên AWS sẽ là NLB (annotation của AWS Load Balancer Controller).
+      type: LoadBalancer
