@@ -219,3 +219,6 @@ done
 | Pod `ErrImagePull` / `ImagePullBackOff` | Chưa `k3d image import`, hoặc tag trong `values.yaml` sai | Chạy bước 4, đối chiếu tag |
 | Đã build lại nhưng pod vẫn chạy code cũ | Build đè cùng tag | Build với tag mới, sửa `image.tag`, push |
 | Pod log báo `exec format error` | Image khác kiến trúc với node (vd. `amd64`) | Build lại trên máy này (ra `arm64`) hoặc dùng base image có bản `arm64` |
+
+| mở lai desktop khi docker vẫn chạy ngầm 
+ open -a "/Applications/Docker.app/Contents/MacOS/Docker Desktop.app" --args --reason=open-tray --name=dashboard
